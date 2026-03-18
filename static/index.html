@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DevProxy Control</title>
+    <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #333; }
+    h1 { font-size: 1.5rem; border-bottom: 2px solid #eee; padding-bottom: 0.5rem; }
+    .app-card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-bottom: 2rem; background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+    .app-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #eee; padding-bottom: 0.5rem; margin-bottom: 1rem; }
+    .app-title { font-size: 1.25rem; font-weight: bold; margin: 0; }
+    .app-port { font-size: 0.9rem; color: #666; background: #f0f0f0; padding: 2px 6px; border-radius: 4px; }
+
+    .status-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+    .badge { background: #eee; padding: 0.2rem 0.5rem; border-radius: 4px; font-weight: bold; }
+    .badge.active { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+
+    button.switch-btn {
+        background: #fff; border: 1px solid #007bff; color: #007bff;
+        padding: 0.5rem 1rem; border-radius: 4px; cursor: pointer; transition: all 0.2s;
+        margin-right: 0.5rem;
+    }
+    button.switch-btn:hover { background: #007bff; color: #fff; }
+    button.switch-btn.active { background: #007bff; color: #fff; font-weight: bold; cursor: default; }
+
+    .target-list { list-style: none; padding: 0; }
+    .target-item { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid #eee; }
+    .target-item:last-child { border-bottom: none; }
+    .target-info { display: flex; flex-direction: column; }
+    .target-detail { font-size: 0.85rem; color: #666; }
+
+    #message { position: fixed; bottom: 20px; right: 20px; padding: 1rem; border-radius: 4px; display: none; box-shadow: 0 4px 6px rgba(0,0,0,0.1); z-index: 1000; }
+    .error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    .success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+    </style>
+  </head>
+  <body>
+    <h1>DevProxy Control</h1>
+
+    <div id="app-container">
+      <!-- App cards will be injected here -->
+      <p>Loading configuration...</p>
+    </div>
+
+    <div id="message"></div>
+
+    <script>
+    const appContainer = document.getElementById('app-container');
+        const messageDiv = document.getElementById('message');
+
+        function showMessage(text, isError = false) {
+            messageDiv.textContent = text;
+            messageDiv.className = isError ? 'error' : 'success';
+            messageDiv.style.display = 'block';
+            setTimeout(() => { messageDiv.style.display = 'none'; }, 3000);
+        }
+
+        async function fetchState() {
+            try {
+                const res = await fetch('/api/state');
+                const data = await res.json();
+                render(data);
+            } catch (e) {
+                showMessage('Failed to load state: ' + e.message, true);
+            }
+        }
+
+        async function switchTarget(appName, targetName) {
+            try {
+                const res = await fetch('/api/switch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ app_name: appName, target: targetName })
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+                render(data);
+                showMessage(`Switched ${appName} to ${targetName}`);
+            } catch (e) {
+                showMessage('Failed to switch: ' + e.message, true);
+            }
+        }
+
+        function render(data) {
+            appContainer.innerHTML = '';
+            
+            // Sort app names for consistent display
+            const appNames = Object.keys(data.apps).sort();
+
+            if (appNames.length === 0) {
+                appContainer.innerHTML = '<p>No applications defined in targets.json</p>';
+                return;
+            }
+
+            appNames.forEach(appName => {
+                const app = data.apps[appName];
+                const card = document.createElement('div');
+                card.className = 'app-card';
+
+                const header = document.createElement('div');
+                header.className = 'app-header';
+                header.innerHTML = `
+                    <h3 class="app-title">${appName}</h3>
+                    <span class="app-port">Port: ${app.listen_port}</span>
+                `;
+                card.appendChild(header);
+
+                const statusRow = document.createElement('div');
+                statusRow.className = 'status-row';
+                statusRow.innerHTML = `
+                    <span>Active Target:</span>
+                    <span class="badge active">${app.active_target}</span>
+                `;
+                card.appendChild(statusRow);
+
+                const list = document.createElement('ul');
+                list.className = 'target-list';
+
+                app.targets.forEach(t => {
+                    const li = document.createElement('li');
+                    li.className = 'target-item';
+                    
+                    const info = document.createElement('div');
+                    info.className = 'target-info';
+                    info.innerHTML = `<strong>${t.name}</strong><span class="target-detail">${t.host}:${t.port}</span>`;
+
+                    const btn = document.createElement('button');
+                    btn.className = `switch-btn ${app.active_target === t.name ? 'active' : ''}`;
+                    btn.textContent = app.active_target === t.name ? 'Active' : 'Switch';
+                    btn.disabled = app.active_target === t.name;
+                    btn.onclick = () => switchTarget(appName, t.name);
+
+                    li.appendChild(info);
+                    li.appendChild(btn);
+                    list.appendChild(li);
+                });
+
+                card.appendChild(list);
+                appContainer.appendChild(card);
+            });
+        }
+
+        // Initial load
+        fetchState();
+        
+        // Refresh every 3 seconds to catch external changes to targets.json
+        setInterval(fetchState, 3000);
+    </script>
+  </body>
+</html>

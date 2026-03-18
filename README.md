@@ -1,0 +1,142 @@
+# devproxy
+
+Envoy Proxy を利用した、ローカル開発環境向けの Web アプリケーション切替ツールです。
+複数のアプリケーションインスタンス（A1, A2...）を並行稼働させながら、単一の固定 URI でアクセスする先を瞬時に切り替えることができます。
+
+Envoy の複雑な設定ファイル（YAML）を意識することなく、シンプルな JSON 設定と Web UI で管理できます。
+
+## 特徴
+
+- **固定エンドポイント**: どのインスタンスに繋がっていても、クライアントは常に同じ URL にアクセスします。
+- **複数アプリ対応**: ポートを分けることで、複数のアプリケーション（App A: 30000, App B: 30001）を1つの管理画面で制御できます。
+- **Envoy 隠蔽**: 設定ファイルは自動生成されるため、Envoy の知識は不要です。
+- **Web UI**: ブラウザから 1 クリックで接続先を切り替えられます。
+- **WebSocket 対応**: WebSocket 通信も透過的にプロキシします。
+
+## 必要要件
+
+- Docker
+- Docker Compose
+
+## クイックスタート
+
+1. **リポジトリのクローン**
+
+```bash
+git clone https://github.com/goropikari/devproxy.git
+cd devproxy
+```
+
+1. **ネットワークの作成** (推奨)
+
+```bash
+docker network create shared_network
+```
+
+1. **起動**
+
+```bash
+EXTERNAL_NETWORK_NAME=shared_network docker compose up --build -d
+```
+
+これだけで、Envoy プロキシと管理サーバーが立ち上がります。
+
+1. **利用開始**
+
+- **プロキシへのアクセス**: `http://localhost:30000` (初期設定のポート)
+- **管理画面へのアクセス**: `http://localhost:9000`
+
+## コンテナへの接続例 (Nginx / Apache)
+
+手動で `docker run` したコンテナに接続する例です。
+
+1. **ネットワークの作成**
+   すべてのコンテナが通信できるよう、ネットワークを作成します。
+
+```bash
+docker network create shared_network
+```
+
+1. **devproxy の起動**
+   作成したネットワークを指定して起動します。
+
+```bash
+EXTERNAL_NETWORK_NAME=shared_network docker compose up -d
+```
+
+1. **アプリケーションの起動**
+   同じネットワークに参加させて、Nginx と Apache を起動します。
+
+```bash
+# Nginx を起動 (コンテナ名: my-nginx)
+docker run -d --rm --net shared_network --name my-nginx nginx:alpine
+
+# Apache を起動 (コンテナ名: my-apache)
+docker run -d --rm --net shared_network --name my-apache httpd:alpine
+```
+
+1. **設定ファイルの準備**
+
+`targets.json` を作成します。
+
+1. **targets.json の設定**
+   起動したコンテナ名 (`host`) を指定して編集します。
+
+```json:targets.json
+{
+  "apps": {
+    "web_server": {
+      "listen_port": 30000,
+      "active_target": "nginx",
+      "targets": [
+        { "name": "nginx", "host": "my-nginx", "port": 80 },
+        { "name": "apache", "host": "my-apache", "port": 80 }
+      ]
+    }
+  }
+}
+```
+
+1. **確認**
+
+- `http://localhost:30000` にアクセスすると Nginx の画面が表示されます。
+- 管理画面 (`http://localhost:9000`) で "apache" に切り替えると、Apache の画面 ("It works!") に変わります。
+
+1. **クリーンアップ**
+   動作確認が終わったら、以下のコマンドで作成したリソースを全て削除できます。
+
+```bash
+# 1. devproxy の停止と削除
+docker compose down
+
+# 2. アプリケーションコンテナの停止と削除
+docker stop my-nginx my-apache
+docker rm my-nginx my-apache
+
+# 3. ネットワークの削除
+docker network rm shared_network
+```
+
+## API リファレンス
+
+管理画面を使わず、API 経由で操作することも可能です。
+
+### 状態取得
+
+```bash
+curl http://localhost:9000/api/state
+```
+
+### ターゲット切替
+
+```bash
+curl -X POST http://localhost:9000/api/switch \
+  -d '{"app_name": "web_server", "target": "apache"}'
+```
+
+### ターゲット追加
+
+```bash
+curl -X POST http://localhost:9000/api/targets \
+  -d '{"app_name": "web_server", "target": {"name": "new_app", "host": "host.docker.internal", "port": 8000}}'
+```

@@ -1,0 +1,11 @@
+memo.md
+.envrc
+.env
+
+docs/plan.md
+
+
+# 設定管理ツールが生成するファイル
+targets.json
+envoy/*.yaml
+!envoy/*.tmpl

@@ -1,0 +1,31 @@
+services:
+  # devproxy: プロキシ本体。すべてのトラフィックをルーティングする
+  devproxy:
+    image: envoyproxy/envoy:v1.31-latest
+    restart: always
+    ports:
+      - "30000-30010:30000-30010"
+    volumes:
+      - ./envoy:/etc/envoy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - devproxy-net
+
+  # Control: Go サーバー。設定ファイルを生成し、devproxy を制御する
+  control:
+    build: .
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./envoy:/app/envoy
+      - ./targets.json:/app/targets.json
+    environment:
+      - ENVOY_HOST=devproxy
+    networks:
+      - devproxy-net
+
+networks:
+  devproxy-net:
+    name: ${EXTERNAL_NETWORK_NAME:-shared_network}
+    external: true
