@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/goropikari/devproxy/internal/config"
 )
@@ -34,6 +36,12 @@ type Server struct {
 
 	subMu       sync.Mutex
 	subscribers map[chan struct{}]struct{}
+}
+
+type TargetHealth struct {
+	Alive     bool   `json:"alive"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
 }
 
 func main() {
@@ -73,6 +81,7 @@ func main() {
 	http.HandleFunc("/api/switch", srv.handleSwitch)
 	http.HandleFunc("/api/targets", srv.handleTargets)
 	http.HandleFunc("/api/apps", srv.handleApps)
+	http.HandleFunc("/api/health", srv.handleHealth)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -543,4 +552,71 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.mu.Lock()
+	conf := cloneConfig(s.config)
+	s.mu.Unlock()
+
+	health := make(map[string]map[string]TargetHealth)
+	if conf != nil {
+		for appName, app := range conf.Apps {
+			if app.Targets == nil {
+				continue
+			}
+			targets := make(map[string]TargetHealth)
+			for _, t := range app.Targets {
+				targets[t.Name] = checkTargetHealth(t.Host, t.Port, 700*time.Millisecond)
+			}
+			health[appName] = targets
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+	_ = json.NewEncoder(w).Encode(struct {
+		Targets map[string]map[string]TargetHealth `json:"targets"`
+	}{
+		Targets: health,
+	})
+}
+
+func checkTargetHealth(host string, port int, timeout time.Duration) TargetHealth {
+	address := fmt.Sprintf("%s:%d", host, port)
+	start := time.Now()
+	conn, err := net.DialTimeout("tcp", address, timeout)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return TargetHealth{Alive: false, LatencyMS: latency, Error: err.Error()}
+	}
+	_ = conn.Close()
+	return TargetHealth{Alive: true, LatencyMS: latency}
+}
+
+func cloneConfig(src *config.Config) *config.Config {
+	if src == nil {
+		return &config.Config{Apps: make(map[string]config.AppConfig)}
+	}
+	dst := &config.Config{Apps: make(map[string]config.AppConfig, len(src.Apps))}
+	for name, app := range src.Apps {
+		cloned := config.AppConfig{
+			ListenPort:   app.ListenPort,
+			ActiveTarget: app.ActiveTarget,
+		}
+		if app.Targets != nil {
+			cloned.Targets = append([]config.Target(nil), app.Targets...)
+		} else {
+			cloned.Targets = []config.Target{}
+		}
+		dst.Apps[name] = cloned
+	}
+	return dst
 }

@@ -63,3 +63,61 @@
       """
     ならば "targets.json" の "app_a" 配下にターゲット "a3" が含まれる
     かつ Envoy 設定にクラスタ "app_a_a3" が含まれる
+
+  シナリオ: 新しいアプリを作成する
+    もし "/api/apps" に次のペイロードで POST リクエストを送る:
+      """
+      {
+        "app_name": "app_c",
+        "config": {
+          "listen_port": 8082,
+          "active_target": "",
+          "targets": []
+        }
+      }
+      """
+    ならば "targets.json" の "apps" に "app_c" が含まれる
+    かつ "targets.json" の "app_c.listen_port" は 8082 である
+
+  シナリオ: listen_port が重複するアプリ作成は拒否される
+    もし "/api/apps" に次のペイロードで POST リクエストを送る:
+      """
+      {
+        "app_name": "app_dup",
+        "config": {
+          "listen_port": 8080,
+          "active_target": "",
+          "targets": []
+        }
+      }
+      """
+    ならば レスポンスのステータスコードは 409 である
+    かつ エラーメッセージに "listen port" が含まれる
+
+  シナリオ: 特定アプリからターゲットを削除する
+    前提 App A は "a1" にルーティングしている
+    もし "/api/targets" に次のペイロードで DELETE リクエストを送る:
+      """
+      { "app_name": "app_a", "target_name": "a2" }
+      """
+    ならば "targets.json" の "app_a.targets" に "a2" は含まれない
+
+  シナリオ: 有効ターゲットを削除した場合は別ターゲットへフォールバックする
+    前提 App A は "a1" にルーティングしている
+    もし "/api/targets" に次のペイロードで DELETE リクエストを送る:
+      """
+      { "app_name": "app_a", "target_name": "a1" }
+      """
+    ならば "targets.json" の "app_a.active_target" は "a2" である
+
+  シナリオ: アプリを削除する
+    もし "/api/apps" に次のペイロードで DELETE リクエストを送る:
+      """
+      { "app_name": "app_b" }
+      """
+    ならば "targets.json" の "apps" に "app_b" は含まれない
+
+  シナリオ: 生存チェック API でターゲット状態を取得できる
+    もし "/api/health" に GET リクエストを送る
+    ならば レスポンスの JSON に "targets.app_a.a1.alive" が含まれる
+    かつ レスポンスの JSON に "targets.app_a.a1.latency_ms" が含まれる

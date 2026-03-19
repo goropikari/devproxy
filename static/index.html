@@ -35,6 +35,9 @@
     .target-item:last-child { border-bottom: none; }
     .target-info { display: flex; flex-direction: column; }
     .target-detail { font-size: 0.85rem; color: #666; }
+    .health-badge { font-size: 0.75rem; padding: 1px 6px; border-radius: 999px; border: 1px solid transparent; margin-left: 0.35rem; }
+    .health-up { color: #155724; background: #d4edda; border-color: #c3e6cb; }
+    .health-down { color: #721c24; background: #f8d7da; border-color: #f5c6cb; }
 
     .toolbar { display: flex; justify-content: flex-end; margin-bottom: 1rem; }
     button.add-btn {
@@ -125,6 +128,7 @@
     const entityFormCancel = document.getElementById('entity-form-cancel');
     const entityFormSubmit = document.getElementById('entity-form-submit');
     let modalSubmitHandler = null;
+    let latestHealth = {};
 
         function showMessage(text, isError = false) {
             messageDiv.textContent = text;
@@ -135,8 +139,18 @@
 
         async function fetchState() {
             try {
-                const res = await fetch('/api/state');
-                const data = await res.json();
+                const [stateRes, healthRes] = await Promise.all([
+                    fetch('/api/state'),
+                    fetch('/api/health')
+                ]);
+                const data = await stateRes.json();
+                let healthData = { targets: {} };
+                try {
+                    healthData = await healthRes.json();
+                } catch (_) {
+                    healthData = { targets: {} };
+                }
+                latestHealth = healthData.targets || {};
                 
                 if (data.error) {
                     errorBanner.style.display = 'block';
@@ -145,7 +159,7 @@
                     errorBanner.style.display = 'none';
                 }
 
-                render(data.config || { apps: {} });
+                render(data.config || { apps: {} }, latestHealth);
             } catch (e) {
                 showMessage('Failed to load state: ' + e.message, true);
             }
@@ -168,7 +182,7 @@
                     errorBanner.style.display = 'none';
                 }
 
-                render(data.config || { apps: {} });
+                render(data.config || { apps: {} }, latestHealth);
                 showMessage(`Switched ${appName} to ${targetName}`);
             } catch (e) {
                 showMessage('Failed to switch: ' + e.message, true);
@@ -195,7 +209,7 @@
                     errorBanner.style.display = 'none';
                 }
 
-                render(data.config || { apps: {} });
+                render(data.config || { apps: {} }, latestHealth);
                 showMessage(`Deleted target ${targetName} from ${appName}`);
             } catch (e) {
                 showMessage('Failed to delete target: ' + e.message, true);
@@ -222,7 +236,7 @@
                     errorBanner.style.display = 'none';
                 }
 
-                render(data.config || { apps: {} });
+                render(data.config || { apps: {} }, latestHealth);
                 showMessage(`Deleted app ${appName}`);
             } catch (e) {
                 showMessage('Failed to delete app: ' + e.message, true);
@@ -333,7 +347,7 @@
                             errorBanner.style.display = 'none';
                         }
 
-                        render(data.config || { apps: {} });
+                        render(data.config || { apps: {} }, latestHealth);
                         showMessage(`Added app ${appName}`);
                         return true;
                     } catch (e) {
@@ -388,7 +402,7 @@
                             errorBanner.style.display = 'none';
                         }
 
-                        render(data.config || { apps: {} });
+                        render(data.config || { apps: {} }, latestHealth);
                         showMessage(`Added target ${targetName} to ${appName}`);
                         return true;
                     } catch (e) {
@@ -399,7 +413,7 @@
             });
         }
 
-        function render(config) {
+        function render(config, healthByApp = {}) {
             appContainer.innerHTML = '';
             
             if (!config || !config.apps) {
@@ -470,7 +484,16 @@
                     
                     const info = document.createElement('div');
                     info.className = 'target-info';
-                    info.innerHTML = `<strong>${t.name}</strong><span class="target-detail">${t.host}:${t.port}</span>`;
+                    const health = (healthByApp[appName] && healthByApp[appName][t.name]) || null;
+                    let healthHtml = '';
+                    if (health) {
+                        if (health.alive) {
+                            healthHtml = `<span class="health-badge health-up">UP ${health.latency_ms}ms</span>`;
+                        } else {
+                            healthHtml = `<span class="health-badge health-down">DOWN</span>`;
+                        }
+                    }
+                    info.innerHTML = `<strong>${t.name}</strong><span class="target-detail">${t.host}:${t.port}${healthHtml}</span>`;
 
                     const actions = document.createElement('div');
                     actions.className = 'target-actions';

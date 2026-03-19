@@ -26,6 +26,16 @@ type APIResponse struct {
 	Error  string         `json:"error,omitempty"`
 }
 
+type HealthResponse struct {
+	Targets map[string]map[string]TargetHealth `json:"targets"`
+}
+
+type TargetHealth struct {
+	Alive     bool   `json:"alive"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
@@ -195,10 +205,33 @@ func (c *Client) WaitForUpdate(ctx context.Context) error {
 	return io.EOF
 }
 
+func (c *Client) FetchHealth() (map[string]map[string]TargetHealth, error) {
+	resp, err := c.httpClient.Get(c.baseURL + "/api/health")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("health request failed (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	var healthResp HealthResponse
+	if err := json.NewDecoder(resp.Body).Decode(&healthResp); err != nil {
+		return nil, err
+	}
+	if healthResp.Targets == nil {
+		healthResp.Targets = map[string]map[string]TargetHealth{}
+	}
+	return healthResp.Targets, nil
+}
+
 type stateMsg struct {
 	cfg       *config.Config
 	serverErr string
 	err       error
+	health    map[string]map[string]TargetHealth
 }
 
 type switchMsg struct{ err error }
@@ -256,6 +289,7 @@ type model struct {
 
 	appSearch   string
 	searchInput textinput.Model
+	health      map[string]map[string]TargetHealth
 }
 
 func Run(baseURL string) error {
@@ -270,6 +304,7 @@ func Run(baseURL string) error {
 		cfg:          &config.Config{Apps: map[string]config.AppConfig{}},
 		targetCursor: map[string]int{},
 		searchInput:  searchInput,
+		health:       map[string]map[string]TargetHealth{},
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
@@ -283,7 +318,14 @@ func (m model) Init() tea.Cmd {
 func fetchStateCmd(c *Client) tea.Cmd {
 	return func() tea.Msg {
 		cfg, serverErr, err := c.FetchState()
-		return stateMsg{cfg: cfg, serverErr: serverErr, err: err}
+		if err != nil {
+			return stateMsg{cfg: cfg, serverErr: serverErr, err: err}
+		}
+		health, healthErr := c.FetchHealth()
+		if healthErr != nil {
+			health = map[string]map[string]TargetHealth{}
+		}
+		return stateMsg{cfg: cfg, serverErr: serverErr, err: nil, health: health}
 	}
 }
 
@@ -643,6 +685,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.cfg = msg.cfg
 		m.serverErr = msg.serverErr
+		m.health = msg.health
 		if m.mode == modeNormal {
 			m.errMsg = ""
 		}
@@ -943,6 +986,8 @@ func (m model) View() string {
 	boxStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	activeStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10"))
 	cursorStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
+	healthUpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	healthDownStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
 
 	lines := []string{header, searchLine}
 
@@ -989,6 +1034,15 @@ func (m model) View() string {
 				cursor = "> "
 			}
 			label := fmt.Sprintf("%s%s %s:%d", cursor, t.Name, t.Host, t.Port)
+			if appHealth, ok := m.health[selectedApp]; ok {
+				if h, ok := appHealth[t.Name]; ok {
+					if h.Alive {
+						label += " " + healthUpStyle.Render(fmt.Sprintf("[UP %dms]", h.LatencyMS))
+					} else {
+						label += " " + healthDownStyle.Render("[DOWN]")
+					}
+				}
+			}
 			if t.Name == selectedCfg.ActiveTarget {
 				label = activeStyle.Render(label + " [active]")
 			}
