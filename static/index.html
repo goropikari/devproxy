@@ -23,12 +23,46 @@
     }
     button.switch-btn:hover { background: #007bff; color: #fff; }
     button.switch-btn.active { background: #007bff; color: #fff; font-weight: bold; cursor: default; }
+    button.delete-btn {
+        background: #fff; border: 1px solid #dc3545; color: #dc3545;
+        padding: 0.5rem 1rem; border-radius: 4px; cursor: pointer; transition: all 0.2s;
+    }
+    button.delete-btn:hover { background: #dc3545; color: #fff; }
+    .target-actions { display: flex; gap: 0.5rem; }
 
     .target-list { list-style: none; padding: 0; }
     .target-item { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid #eee; }
     .target-item:last-child { border-bottom: none; }
     .target-info { display: flex; flex-direction: column; }
     .target-detail { font-size: 0.85rem; color: #666; }
+
+    .toolbar { display: flex; justify-content: flex-end; margin-bottom: 1rem; }
+    button.add-btn {
+        background: #fff; border: 1px solid #28a745; color: #28a745;
+        padding: 0.5rem 1rem; border-radius: 4px; cursor: pointer; transition: all 0.2s;
+    }
+    button.add-btn:hover { background: #28a745; color: #fff; }
+
+    .modal-backdrop {
+        position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+        display: none; align-items: center; justify-content: center; z-index: 2000;
+    }
+    .modal {
+        width: min(520px, calc(100vw - 2rem)); background: #fff; border-radius: 8px;
+        box-shadow: 0 12px 28px rgba(0,0,0,0.2); padding: 1rem;
+    }
+    .modal h2 { margin: 0 0 1rem 0; font-size: 1.1rem; }
+    .form-row { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.75rem; }
+    .form-row label { font-size: 0.9rem; color: #444; }
+    .form-row input {
+        border: 1px solid #ccc; border-radius: 4px; padding: 0.5rem 0.6rem; font-size: 0.95rem;
+    }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.75rem; }
+    button.secondary-btn {
+        background: #fff; border: 1px solid #999; color: #333;
+        padding: 0.5rem 1rem; border-radius: 4px; cursor: pointer;
+    }
+    button.secondary-btn:hover { background: #f3f3f3; }
 
     #message { position: fixed; bottom: 20px; right: 20px; padding: 1rem; border-radius: 4px; display: none; box-shadow: 0 4px 6px rgba(0,0,0,0.1); z-index: 1000; }
     .error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
@@ -54,6 +88,10 @@
       </p>
     </div>
 
+        <div class="toolbar">
+            <button id="add-app-btn" class="add-btn">Add App</button>
+        </div>
+
     <div id="app-container">
       <!-- App cards will be injected here -->
       <p>Loading configuration...</p>
@@ -61,11 +99,32 @@
 
     <div id="message"></div>
 
+        <div id="form-modal-backdrop" class="modal-backdrop">
+            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="form-modal-title">
+                <h2 id="form-modal-title">Form</h2>
+                <form id="entity-form">
+                    <div id="entity-form-fields"></div>
+                    <div class="modal-actions">
+                        <button type="button" id="entity-form-cancel" class="secondary-btn">Cancel</button>
+                        <button type="submit" id="entity-form-submit" class="add-btn">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
     <script>
     const appContainer = document.getElementById('app-container');
         const messageDiv = document.getElementById('message');
         const errorBanner = document.getElementById('error-banner');
         const errorMessage = document.getElementById('error-message');
+    const addAppBtn = document.getElementById('add-app-btn');
+    const formModalBackdrop = document.getElementById('form-modal-backdrop');
+    const formModalTitle = document.getElementById('form-modal-title');
+    const entityForm = document.getElementById('entity-form');
+    const entityFormFields = document.getElementById('entity-form-fields');
+    const entityFormCancel = document.getElementById('entity-form-cancel');
+    const entityFormSubmit = document.getElementById('entity-form-submit');
+    let modalSubmitHandler = null;
 
         function showMessage(text, isError = false) {
             messageDiv.textContent = text;
@@ -116,6 +175,230 @@
             }
         }
 
+        async function deleteTarget(appName, targetName) {
+            const ok = window.confirm(`Delete target "${targetName}" from app "${appName}"?`);
+            if (!ok) return;
+
+            try {
+                const res = await fetch('/api/targets', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ app_name: appName, target_name: targetName })
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+
+                if (data.error) {
+                    errorBanner.style.display = 'block';
+                    errorMessage.textContent = data.error;
+                } else {
+                    errorBanner.style.display = 'none';
+                }
+
+                render(data.config || { apps: {} });
+                showMessage(`Deleted target ${targetName} from ${appName}`);
+            } catch (e) {
+                showMessage('Failed to delete target: ' + e.message, true);
+            }
+        }
+
+        async function deleteApp(appName) {
+            const ok = window.confirm(`Delete app "${appName}"? This will remove all targets.`);
+            if (!ok) return;
+
+            try {
+                const res = await fetch('/api/apps', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ app_name: appName })
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+
+                if (data.error) {
+                    errorBanner.style.display = 'block';
+                    errorMessage.textContent = data.error;
+                } else {
+                    errorBanner.style.display = 'none';
+                }
+
+                render(data.config || { apps: {} });
+                showMessage(`Deleted app ${appName}`);
+            } catch (e) {
+                showMessage('Failed to delete app: ' + e.message, true);
+            }
+        }
+
+        function parsePort(input) {
+            const value = Number((input || '').trim());
+            if (!Number.isInteger(value) || value < 1 || value > 65535) {
+                showMessage('Port must be an integer between 1 and 65535', true);
+                return null;
+            }
+            return value;
+        }
+
+        function closeEntityForm() {
+            formModalBackdrop.style.display = 'none';
+            entityFormFields.innerHTML = '';
+            modalSubmitHandler = null;
+        }
+
+        function openEntityForm({ title, submitLabel, fields, onSubmit }) {
+            formModalTitle.textContent = title;
+            entityFormSubmit.textContent = submitLabel || 'Save';
+            entityFormFields.innerHTML = '';
+
+            fields.forEach((field, index) => {
+                const row = document.createElement('div');
+                row.className = 'form-row';
+
+                const label = document.createElement('label');
+                label.htmlFor = `entity-${field.name}`;
+                label.textContent = field.label;
+
+                const input = document.createElement('input');
+                input.id = `entity-${field.name}`;
+                input.name = field.name;
+                input.type = field.type || 'text';
+                input.placeholder = field.placeholder || '';
+                input.value = field.value || '';
+                input.required = !!field.required;
+                if (field.readOnly) input.readOnly = true;
+
+                row.appendChild(label);
+                row.appendChild(input);
+                entityFormFields.appendChild(row);
+
+                if (index === 0) setTimeout(() => input.focus(), 0);
+            });
+
+            modalSubmitHandler = onSubmit;
+            formModalBackdrop.style.display = 'flex';
+        }
+
+        entityForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!modalSubmitHandler) return;
+            const formData = new FormData(entityForm);
+            const values = {};
+            for (const [k, v] of formData.entries()) values[k] = String(v);
+            const ok = await modalSubmitHandler(values);
+            if (ok) closeEntityForm();
+        });
+
+        entityFormCancel.addEventListener('click', closeEntityForm);
+        formModalBackdrop.addEventListener('click', (e) => {
+            if (e.target === formModalBackdrop) closeEntityForm();
+        });
+
+        async function addApp() {
+            openEntityForm({
+                title: 'Add App',
+                submitLabel: 'Add App',
+                fields: [
+                    { name: 'app_name', label: 'App Name', required: true, placeholder: 'my-service' },
+                    { name: 'listen_port', label: 'Listen Port', required: true, placeholder: '8080' }
+                ],
+                onSubmit: async (values) => {
+                    const appName = (values.app_name || '').trim();
+                    if (!appName) {
+                        showMessage('App name is required', true);
+                        return false;
+                    }
+
+                    const listenPort = parsePort(values.listen_port);
+                    if (listenPort === null) return false;
+
+                    try {
+                        const res = await fetch('/api/apps', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                app_name: appName,
+                                config: {
+                                    listen_port: listenPort,
+                                    active_target: '',
+                                    targets: []
+                                }
+                            })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        const data = await res.json();
+
+                        if (data.error) {
+                            errorBanner.style.display = 'block';
+                            errorMessage.textContent = data.error;
+                        } else {
+                            errorBanner.style.display = 'none';
+                        }
+
+                        render(data.config || { apps: {} });
+                        showMessage(`Added app ${appName}`);
+                        return true;
+                    } catch (e) {
+                        showMessage('Failed to add app: ' + e.message, true);
+                        return false;
+                    }
+                }
+            });
+        }
+
+        async function addTarget(appName) {
+            openEntityForm({
+                title: `Add Target (${appName})`,
+                submitLabel: 'Add Target',
+                fields: [
+                    { name: 'app_name', label: 'App', value: appName, readOnly: true },
+                    { name: 'target_name', label: 'Target Name', required: true, placeholder: 'production' },
+                    { name: 'host', label: 'Host', required: true, placeholder: '127.0.0.1', value: '127.0.0.1' },
+                    { name: 'port', label: 'Port', required: true, placeholder: '8080' }
+                ],
+                onSubmit: async (values) => {
+                    const targetName = (values.target_name || '').trim();
+                    const host = (values.host || '').trim();
+                    if (!targetName) {
+                        showMessage('Target name is required', true);
+                        return false;
+                    }
+                    if (!host) {
+                        showMessage('Host is required', true);
+                        return false;
+                    }
+
+                    const port = parsePort(values.port);
+                    if (port === null) return false;
+
+                    try {
+                        const res = await fetch('/api/targets', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                app_name: appName,
+                                target: { name: targetName, host, port }
+                            })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        const data = await res.json();
+
+                        if (data.error) {
+                            errorBanner.style.display = 'block';
+                            errorMessage.textContent = data.error;
+                        } else {
+                            errorBanner.style.display = 'none';
+                        }
+
+                        render(data.config || { apps: {} });
+                        showMessage(`Added target ${targetName} to ${appName}`);
+                        return true;
+                    } catch (e) {
+                        showMessage('Failed to add target: ' + e.message, true);
+                        return false;
+                    }
+                }
+            });
+        }
+
         function render(config) {
             appContainer.innerHTML = '';
             
@@ -139,10 +422,26 @@
 
                 const header = document.createElement('div');
                 header.className = 'app-header';
-                header.innerHTML = `
-                    <h3 class="app-title">${appName}</h3>
-                    <span class="app-port">Port: ${app.listen_port}</span>
-                `;
+                const title = document.createElement('h3');
+                title.className = 'app-title';
+                title.textContent = appName;
+
+                const headerActions = document.createElement('div');
+                headerActions.className = 'target-actions';
+
+                const appPort = document.createElement('span');
+                appPort.className = 'app-port';
+                appPort.textContent = `Port: ${app.listen_port}`;
+
+                const deleteAppBtn = document.createElement('button');
+                deleteAppBtn.className = 'delete-btn';
+                deleteAppBtn.textContent = 'Delete App';
+                deleteAppBtn.onclick = () => deleteApp(appName);
+
+                headerActions.appendChild(appPort);
+                headerActions.appendChild(deleteAppBtn);
+                header.appendChild(title);
+                header.appendChild(headerActions);
                 card.appendChild(header);
 
                 const statusRow = document.createElement('div');
@@ -151,6 +450,13 @@
                     <span>Active Target:</span>
                     <span class="badge active">${app.active_target}</span>
                 `;
+
+                const addTargetBtn = document.createElement('button');
+                addTargetBtn.className = 'add-btn';
+                addTargetBtn.textContent = 'Add Target';
+                addTargetBtn.onclick = () => addTarget(appName);
+                statusRow.appendChild(addTargetBtn);
+
                 card.appendChild(statusRow);
 
                 const list = document.createElement('ul');
@@ -166,14 +472,25 @@
                     info.className = 'target-info';
                     info.innerHTML = `<strong>${t.name}</strong><span class="target-detail">${t.host}:${t.port}</span>`;
 
-                    const btn = document.createElement('button');
-                    btn.className = `switch-btn ${app.active_target === t.name ? 'active' : ''}`;
-                    btn.textContent = app.active_target === t.name ? 'Active' : 'Switch';
-                    btn.disabled = app.active_target === t.name;
-                    btn.onclick = () => switchTarget(appName, t.name);
+                    const actions = document.createElement('div');
+                    actions.className = 'target-actions';
+
+                    const switchBtn = document.createElement('button');
+                    switchBtn.className = `switch-btn ${app.active_target === t.name ? 'active' : ''}`;
+                    switchBtn.textContent = app.active_target === t.name ? 'Active' : 'Switch';
+                    switchBtn.disabled = app.active_target === t.name;
+                    switchBtn.onclick = () => switchTarget(appName, t.name);
+
+                    const deleteTargetBtn = document.createElement('button');
+                    deleteTargetBtn.className = 'delete-btn';
+                    deleteTargetBtn.textContent = 'Delete';
+                    deleteTargetBtn.onclick = () => deleteTarget(appName, t.name);
+
+                    actions.appendChild(switchBtn);
+                    actions.appendChild(deleteTargetBtn);
 
                     li.appendChild(info);
-                    li.appendChild(btn);
+                    li.appendChild(actions);
                     list.appendChild(li);
                 });
 
@@ -190,6 +507,7 @@
         }
 
         // Initial load
+        addAppBtn.onclick = addApp;
         fetchState();
         
         // Refresh every 3 seconds to catch external changes to targets.json
