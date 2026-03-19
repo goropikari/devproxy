@@ -1,4 +1,4 @@
-.PHONY: up down validate build-cli test test-unit build-test clean-test devproxy
+.PHONY: up down validate build-cli test test-unit build-test clean-test devproxy fmt
 
 # --- 開発・起動 ---
 up:
@@ -30,10 +30,14 @@ devproxy:
 	@:
 
 build-cli:
-	go build -o bin/devproxy ./cmd/devproxy
+	go build -ldflags "-X main.version=$(shell git describe --tags --always)" -o bin/devproxy ./cmd/devproxy
 
 validate:
 	@go run ./cmd/devproxy validate
+
+fmt:
+	go fmt ./...
+	dprint fmt
 
 # --- テスト ---
 test-unit:

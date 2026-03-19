@@ -91,9 +91,9 @@
       </p>
     </div>
 
-        <div class="toolbar">
-            <button id="add-app-btn" class="add-btn">Add App</button>
-        </div>
+    <div class="toolbar">
+      <button id="add-app-btn" class="add-btn">Add App</button>
+    </div>
 
     <div id="app-container">
       <!-- App cards will be injected here -->
@@ -102,18 +102,27 @@
 
     <div id="message"></div>
 
-        <div id="form-modal-backdrop" class="modal-backdrop">
-            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="form-modal-title">
-                <h2 id="form-modal-title">Form</h2>
-                <form id="entity-form">
-                    <div id="entity-form-fields"></div>
-                    <div class="modal-actions">
-                        <button type="button" id="entity-form-cancel" class="secondary-btn">Cancel</button>
-                        <button type="submit" id="entity-form-submit" class="add-btn">Save</button>
-                    </div>
-                </form>
-            </div>
-        </div>
+    <div id="form-modal-backdrop" class="modal-backdrop">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="form-modal-title"
+      >
+        <h2 id="form-modal-title">Form</h2>
+        <form id="entity-form">
+          <div id="entity-form-fields"></div>
+          <div class="modal-actions">
+            <button type="button" id="entity-form-cancel" class="secondary-btn">
+              Cancel
+            </button>
+            <button type="submit" id="entity-form-submit" class="add-btn">
+              Save
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <script>
     const appContainer = document.getElementById('app-container');

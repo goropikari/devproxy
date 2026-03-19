@@ -257,7 +257,7 @@ type reconnectMsg time.Time
 type mode int
 
 const (
-	modeNormal    mode = iota
+	modeNormal mode = iota
 	modeAddApp
 	modeAddTarget
 	modeConfirm

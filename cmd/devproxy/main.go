@@ -1,8 +1,8 @@
 package main
 
 import (
-	_ "embed"
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +19,7 @@ import (
 var (
 	baseURL     string
 	targetsFile string
+	version     = "dev"
 )
 
 type APIResponse struct {
@@ -164,6 +165,17 @@ func main() {
 
 	agentCmd.AddCommand(agentUsageCmd)
 
+	// --- Version Command ---
+	versionCmd := &cobra.Command{
+		Use:     "version",
+		Short:   "Show devproxy version",
+		Long:    "Display the version of devproxy.",
+		Example: "  devproxy version",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Printf("devproxy version %s\n", version)
+		},
+	}
+
 	// --- TUI Command ---
 	tuiCmd := &cobra.Command{
 		Use:     "tui",
@@ -175,7 +187,7 @@ func main() {
 		},
 	}
 
-	rootCmd.AddCommand(statusCmd, switchCmd, validateCmd, appsCmd, targetsCmd, agentCmd, tuiCmd)
+	rootCmd.AddCommand(statusCmd, switchCmd, validateCmd, appsCmd, targetsCmd, agentCmd, versionCmd, tuiCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
