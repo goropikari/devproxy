@@ -30,7 +30,7 @@ devproxy:
 	@:
 
 build-cli:
-	go build -o devproxy ./cmd/devproxy
+	go build -o bin/devproxy ./cmd/devproxy
 
 validate:
 	@go run ./cmd/devproxy validate

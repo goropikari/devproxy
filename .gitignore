@@ -4,6 +4,7 @@ memo.md
 
 docs/plan.md
 devproxy
+bin/devproxy
 
 
 # 設定管理ツールが生成・使用するファイル

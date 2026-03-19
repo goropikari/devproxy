@@ -173,6 +173,15 @@ func (s *Server) sendJSONResponse(w http.ResponseWriter) {
 	if conf == nil {
 		conf = &config.Config{Apps: make(map[string]config.AppConfig)}
 	}
+	if conf.Apps == nil {
+		conf.Apps = make(map[string]config.AppConfig)
+	}
+	for name, app := range conf.Apps {
+		if app.Targets == nil {
+			app.Targets = []config.Target{}
+			conf.Apps[name] = app
+		}
+	}
 
 	response := struct {
 		Config *config.Config `json:"config"`
@@ -337,59 +346,120 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 
 // API ハンドラー: 新規ターゲットの追加
 func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var req struct {
-		AppName   string        `json:"app_name"`
-		NewTarget config.Target `json:"target"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.config == nil {
-		s.config = &config.Config{Apps: make(map[string]config.AppConfig)}
-	}
-	if s.config.Apps == nil {
-		s.config.Apps = make(map[string]config.AppConfig)
-	}
-
-	app, ok := s.config.Apps[req.AppName]
-	if !ok {
-		http.Error(w, "アプリが見つかりません", http.StatusNotFound)
-		return
-	}
-
-	// 重複チェック
-	for _, t := range app.Targets {
-		if t.Name == req.NewTarget.Name {
-			http.Error(w, "ターゲットは既に存在します", http.StatusConflict)
+	if r.Method == http.MethodPost {
+		var req struct {
+			AppName   string        `json:"app_name"`
+			NewTarget config.Target `json:"target"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-	}
 
-	app.Targets = append(app.Targets, req.NewTarget)
-	s.config.Apps[req.AppName] = app
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	if err := s.config.Save(targetsFile); err != nil {
-		http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+		if s.config == nil {
+			s.config = &config.Config{Apps: make(map[string]config.AppConfig)}
+		}
+		if s.config.Apps == nil {
+			s.config.Apps = make(map[string]config.AppConfig)
+		}
+
+		app, ok := s.config.Apps[req.AppName]
+		if !ok {
+			http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+			return
+		}
+
+		// 重複チェック
+		for _, t := range app.Targets {
+			if t.Name == req.NewTarget.Name {
+				http.Error(w, "ターゲットは既に存在します", http.StatusConflict)
+				return
+			}
+		}
+
+		app.Targets = append(app.Targets, req.NewTarget)
+		s.config.Apps[req.AppName] = app
+
+		if err := s.config.Save(targetsFile); err != nil {
+			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		if err := s.applyConfig(); err != nil {
+			log.Printf("ApplyConfig エラー: %v", err)
+			http.Error(w, "プロキシ設定の更新に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		s.sendSuccessResponse(w)
 		return
 	}
 
-	if err := s.applyConfig(); err != nil {
-		log.Printf("ApplyConfig エラー: %v", err)
-		http.Error(w, "プロキシ設定の更新に失敗しました", http.StatusInternalServerError)
+	if r.Method == http.MethodDelete {
+		var req struct {
+			AppName    string `json:"app_name"`
+			TargetName string `json:"target_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if s.config == nil || s.config.Apps == nil {
+			http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+			return
+		}
+
+		app, ok := s.config.Apps[req.AppName]
+		if !ok {
+			http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+			return
+		}
+
+		index := -1
+		for i, t := range app.Targets {
+			if t.Name == req.TargetName {
+				index = i
+				break
+			}
+		}
+		if index == -1 {
+			http.Error(w, "ターゲットが見つかりません", http.StatusNotFound)
+			return
+		}
+
+		app.Targets = append(app.Targets[:index], app.Targets[index+1:]...)
+		if app.ActiveTarget == req.TargetName {
+			if len(app.Targets) > 0 {
+				app.ActiveTarget = app.Targets[0].Name
+			} else {
+				app.ActiveTarget = ""
+			}
+		}
+		s.config.Apps[req.AppName] = app
+
+		if err := s.config.Save(targetsFile); err != nil {
+			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		if err := s.applyConfig(); err != nil {
+			log.Printf("ApplyConfig エラー: %v", err)
+			http.Error(w, "プロキシ設定の更新に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		s.sendSuccessResponse(w)
 		return
 	}
 
-	s.sendSuccessResponse(w)
+	http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
 }
 
 // API ハンドラー: アプリケーションの作成・更新・削除
@@ -403,12 +473,25 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if req.Config.Targets == nil {
+			req.Config.Targets = []config.Target{}
+		}
 
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
 		if s.config.Apps == nil {
 			s.config.Apps = make(map[string]config.AppConfig)
+		}
+
+		// 新規作成の場合のみ、listen_port の重複を検証する
+		if existing, exists := s.config.Apps[req.AppName]; !exists || existing.ListenPort != req.Config.ListenPort {
+			for name, app := range s.config.Apps {
+				if name != req.AppName && app.ListenPort == req.Config.ListenPort {
+					http.Error(w, fmt.Sprintf("listen port %d は %s で既に使用されています", req.Config.ListenPort, name), http.StatusConflict)
+					return
+				}
+			}
 		}
 
 		// 新規作成または更新

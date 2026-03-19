@@ -156,7 +156,9 @@
                 const list = document.createElement('ul');
                 list.className = 'target-list';
 
-                app.targets.forEach(t => {
+                const targets = Array.isArray(app.targets) ? app.targets : [];
+
+                targets.forEach(t => {
                     const li = document.createElement('li');
                     li.className = 'target-item';
                     
@@ -174,6 +176,13 @@
                     li.appendChild(btn);
                     list.appendChild(li);
                 });
+
+                if (targets.length === 0) {
+                    const li = document.createElement('li');
+                    li.className = 'target-item';
+                    li.textContent = 'No targets configured';
+                    list.appendChild(li);
+                }
 
                 card.appendChild(list);
                 appContainer.appendChild(card);

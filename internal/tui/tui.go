@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/goropikari/devproxy/internal/config"
@@ -83,6 +85,87 @@ func (c *Client) Switch(appName, targetName string) error {
 	return nil
 }
 
+func (c *Client) AddApp(appName string, appCfg config.AppConfig) error {
+	payload := map[string]interface{}{
+		"app_name": appName,
+		"config":   appCfg,
+	}
+	data, _ := json.Marshal(payload)
+	resp, err := c.httpClient.Post(c.baseURL+"/api/apps", "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("add app failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func (c *Client) AddTarget(appName string, target config.Target) error {
+	payload := map[string]interface{}{
+		"app_name": appName,
+		"target":   target,
+	}
+	data, _ := json.Marshal(payload)
+	resp, err := c.httpClient.Post(c.baseURL+"/api/targets", "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("add target failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func (c *Client) DeleteApp(appName string) error {
+	payload := map[string]string{"app_name": appName}
+	data, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodDelete, c.baseURL+"/api/apps", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("delete app failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func (c *Client) DeleteTarget(appName, targetName string) error {
+	payload := map[string]string{
+		"app_name":    appName,
+		"target_name": targetName,
+	}
+	data, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodDelete, c.baseURL+"/api/targets", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("delete target failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
 func (c *Client) WaitForUpdate(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/events", nil)
 	if err != nil {
@@ -118,9 +201,15 @@ type stateMsg struct {
 	err       error
 }
 
-type switchMsg struct {
-	err error
-}
+type switchMsg struct{ err error }
+
+type addAppMsg struct{ err error }
+
+type addTargetMsg struct{ err error }
+
+type deleteAppMsg struct{ err error }
+
+type deleteTargetMsg struct{ err error }
 
 type sseUpdateMsg struct{}
 
@@ -131,6 +220,15 @@ type sseErrMsg struct {
 type pollMsg time.Time
 
 type reconnectMsg time.Time
+
+type mode int
+
+const (
+	modeNormal    mode = iota
+	modeAddApp
+	modeAddTarget
+	modeConfirm
+)
 
 type model struct {
 	client       *Client
@@ -144,6 +242,15 @@ type model struct {
 	width        int
 	height       int
 	switching    bool
+
+	mode       mode
+	formInputs []textinput.Model
+	formFocus  int
+	formErr    string
+
+	confirmAction string
+	confirmApp    string
+	confirmTarget string
 }
 
 func Run(baseURL string) error {
@@ -197,11 +304,257 @@ func switchCmd(c *Client, app, target string) tea.Cmd {
 	}
 }
 
+func addAppCmd(c *Client, appName string, appCfg config.AppConfig) tea.Cmd {
+	return func() tea.Msg {
+		return addAppMsg{err: c.AddApp(appName, appCfg)}
+	}
+}
+
+func addTargetCmd(c *Client, appName string, target config.Target) tea.Cmd {
+	return func() tea.Msg {
+		return addTargetMsg{err: c.AddTarget(appName, target)}
+	}
+}
+
+func deleteAppCmd(c *Client, appName string) tea.Cmd {
+	return func() tea.Msg {
+		return deleteAppMsg{err: c.DeleteApp(appName)}
+	}
+}
+
+func deleteTargetCmd(c *Client, appName, targetName string) tea.Cmd {
+	return func() tea.Msg {
+		return deleteTargetMsg{err: c.DeleteTarget(appName, targetName)}
+	}
+}
+
+func (m model) updateConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y", "enter":
+		return m.executeConfirm()
+	case "n", "ctrl+c", "f2":
+		m.mode = modeNormal
+		m.confirmAction = ""
+		m.confirmApp = ""
+		m.confirmTarget = ""
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m model) executeConfirm() (tea.Model, tea.Cmd) {
+	app := m.confirmApp
+	target := m.confirmTarget
+	action := m.confirmAction
+	m.mode = modeNormal
+	m.confirmAction = ""
+	m.confirmApp = ""
+	m.confirmTarget = ""
+
+	switch action {
+	case "delete-app":
+		return m, deleteAppCmd(m.client, app)
+	case "delete-target":
+		return m, deleteTargetCmd(m.client, app, target)
+	default:
+		return m, nil
+	}
+}
+
+func (m model) renderConfirm() string {
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("11"))
+	boxStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+
+	title := "Confirm"
+	body := ""
+	switch m.confirmAction {
+	case "delete-app":
+		title = "Delete App"
+		body = fmt.Sprintf("Delete app '%s'?", m.confirmApp)
+	case "delete-target":
+		title = "Delete Target"
+		body = fmt.Sprintf("Delete target '%s' from app '%s'?", m.confirmTarget, m.confirmApp)
+	}
+
+	lines := []string{
+		titleStyle.Render(title),
+		"",
+		body,
+		"",
+		"y/enter confirm  n/ctrl+c/f2 cancel",
+	}
+	return boxStyle.Render(strings.Join(lines, "\n"))
+}
+
+func newAddAppForm() []textinput.Model {
+	inputs := make([]textinput.Model, 2)
+	inputs[0] = textinput.New()
+	inputs[0].Placeholder = "my-service"
+	inputs[0].CharLimit = 64
+	inputs[0].Width = 30
+	inputs[0].Focus()
+	inputs[1] = textinput.New()
+	inputs[1].Placeholder = "8080"
+	inputs[1].CharLimit = 5
+	inputs[1].Width = 10
+	return inputs
+}
+
+func newAddTargetForm() []textinput.Model {
+	inputs := make([]textinput.Model, 3)
+	inputs[0] = textinput.New()
+	inputs[0].Placeholder = "production"
+	inputs[0].CharLimit = 64
+	inputs[0].Width = 30
+	inputs[0].Focus()
+	inputs[1] = textinput.New()
+	inputs[1].Placeholder = "127.0.0.1"
+	inputs[1].CharLimit = 128
+	inputs[1].Width = 30
+	inputs[2] = textinput.New()
+	inputs[2].Placeholder = "8080"
+	inputs[2].CharLimit = 5
+	inputs[2].Width = 10
+	return inputs
+}
+
+func (m model) updateFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "f2":
+		m.mode = modeNormal
+		m.formInputs = nil
+		m.formErr = ""
+		return m, nil
+	case "tab", "down":
+		m.formInputs[m.formFocus].Blur()
+		m.formFocus = (m.formFocus + 1) % len(m.formInputs)
+		m.formInputs[m.formFocus].Focus()
+		return m, textinput.Blink
+	case "shift+tab", "up":
+		m.formInputs[m.formFocus].Blur()
+		m.formFocus = (m.formFocus - 1 + len(m.formInputs)) % len(m.formInputs)
+		m.formInputs[m.formFocus].Focus()
+		return m, textinput.Blink
+	case "enter":
+		if m.formFocus < len(m.formInputs)-1 {
+			m.formInputs[m.formFocus].Blur()
+			m.formFocus++
+			m.formInputs[m.formFocus].Focus()
+			return m, textinput.Blink
+		}
+		return m.submitForm()
+	default:
+		var cmd tea.Cmd
+		m.formInputs[m.formFocus], cmd = m.formInputs[m.formFocus].Update(msg)
+		return m, cmd
+	}
+}
+
+func (m model) submitForm() (tea.Model, tea.Cmd) {
+	switch m.mode {
+	case modeAddApp:
+		name := strings.TrimSpace(m.formInputs[0].Value())
+		portStr := strings.TrimSpace(m.formInputs[1].Value())
+		if name == "" {
+			m.formErr = "app name is required"
+			return m, nil
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			m.formErr = "listen port must be 1-65535"
+			return m, nil
+		}
+		if m.cfg != nil {
+			for existingName, app := range m.cfg.Apps {
+				if app.ListenPort == port {
+					m.formErr = fmt.Sprintf("port %d is already used by %s", port, existingName)
+					return m, nil
+				}
+			}
+		}
+		return m, addAppCmd(m.client, name, config.AppConfig{ListenPort: port})
+	case modeAddTarget:
+		if len(m.apps) == 0 {
+			m.mode = modeNormal
+			m.formInputs = nil
+			return m, nil
+		}
+		appName := m.apps[m.selectedApp]
+		targetName := strings.TrimSpace(m.formInputs[0].Value())
+		host := strings.TrimSpace(m.formInputs[1].Value())
+		portStr := strings.TrimSpace(m.formInputs[2].Value())
+		if targetName == "" {
+			m.formErr = "target name is required"
+			return m, nil
+		}
+		if host == "" {
+			m.formErr = "host is required"
+			return m, nil
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			m.formErr = "port must be 1-65535"
+			return m, nil
+		}
+		return m, addTargetCmd(m.client, appName, config.Target{Name: targetName, Host: host, Port: port})
+	}
+	return m, nil
+}
+
+func (m model) renderForm() string {
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	labelStyle := lipgloss.NewStyle().Width(14).Foreground(lipgloss.Color("7"))
+	boxStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+	hintStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+
+	var title string
+	var labels []string
+	switch m.mode {
+	case modeAddApp:
+		title = "New App"
+		labels = []string{"App Name", "Listen Port"}
+	case modeAddTarget:
+		app := ""
+		if len(m.apps) > 0 && m.selectedApp < len(m.apps) {
+			app = m.apps[m.selectedApp]
+		}
+		title = fmt.Sprintf("New Target  →  %s", app)
+		labels = []string{"Target Name", "Host", "Port"}
+	}
+
+	// modeAddApp 用: 使用中 listen_port 一覧を収集
+	var usedPorts []string
+	if m.mode == modeAddApp && m.cfg != nil {
+		ports := make([]int, 0, len(m.cfg.Apps))
+		for _, app := range m.cfg.Apps {
+			ports = append(ports, app.ListenPort)
+		}
+		sort.Ints(ports)
+		for _, p := range ports {
+			usedPorts = append(usedPorts, strconv.Itoa(p))
+		}
+	}
+
+	lines := []string{titleStyle.Render(title), ""}
+	if m.formErr != "" {
+		lines = append(lines, errStyle.Render("✗ "+m.formErr), "")
+	}
+	for i, input := range m.formInputs {
+		lines = append(lines, labelStyle.Render(labels[i])+input.View())
+		// Listen Port フィールド直下に使用中ポートを表示
+		if m.mode == modeAddApp && labels[i] == "Listen Port" && len(usedPorts) > 0 {
+			lines = append(lines, hintStyle.Render("  used: "+strings.Join(usedPorts, ", ")))
+		}
+	}
+	lines = append(lines, "", "tab/↓ next  shift+tab/↑ prev  enter submit  ctrl+c/f2 cancel")
+	return boxStyle.Render(strings.Join(lines, "\n"))
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case pollMsg:
 		return m, tea.Batch(fetchStateCmd(m.client), pollCmd())
@@ -219,7 +572,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.cfg = msg.cfg
 		m.serverErr = msg.serverErr
-		m.errMsg = ""
+		if m.mode == modeNormal {
+			m.errMsg = ""
+		}
 		m.syncApps()
 		return m, nil
 	case switchMsg:
@@ -230,7 +585,45 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errMsg = ""
 		return m, fetchStateCmd(m.client)
+	case addAppMsg:
+		if msg.err != nil {
+			m.formErr = msg.err.Error()
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.formInputs = nil
+		m.formErr = ""
+		return m, fetchStateCmd(m.client)
+	case addTargetMsg:
+		if msg.err != nil {
+			m.formErr = msg.err.Error()
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.formInputs = nil
+		m.formErr = ""
+		return m, fetchStateCmd(m.client)
+	case deleteAppMsg:
+		if msg.err != nil {
+			m.errMsg = msg.err.Error()
+			return m, nil
+		}
+		m.errMsg = ""
+		return m, fetchStateCmd(m.client)
+	case deleteTargetMsg:
+		if msg.err != nil {
+			m.errMsg = msg.err.Error()
+			return m, nil
+		}
+		m.errMsg = ""
+		return m, fetchStateCmd(m.client)
 	case tea.KeyMsg:
+		if m.mode == modeConfirm {
+			return m.updateConfirmKey(msg)
+		}
+		if m.mode != modeNormal {
+			return m.updateFormKey(msg)
+		}
 		switch msg.String() {
 		case "ctrl+c", "q":
 			return m, tea.Quit
@@ -255,7 +648,49 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.switching = true
 			return m, switchCmd(m.client, app, target)
+		case "a":
+			m.mode = modeAddApp
+			m.formInputs = newAddAppForm()
+			m.formFocus = 0
+			m.formErr = ""
+			return m, textinput.Blink
+		case "t":
+			if len(m.apps) == 0 {
+				return m, nil
+			}
+			m.mode = modeAddTarget
+			m.formInputs = newAddTargetForm()
+			m.formFocus = 0
+			m.formErr = ""
+			return m, textinput.Blink
+		case "x":
+			app, target, ok := m.currentSelection()
+			if !ok {
+				m.errMsg = "no target selected"
+				return m, nil
+			}
+			m.mode = modeConfirm
+			m.confirmAction = "delete-target"
+			m.confirmApp = app
+			m.confirmTarget = target
+			return m, nil
+		case "X":
+			if len(m.apps) == 0 {
+				m.errMsg = "no app selected"
+				return m, nil
+			}
+			m.mode = modeConfirm
+			m.confirmAction = "delete-app"
+			m.confirmApp = m.apps[m.selectedApp]
+			m.confirmTarget = ""
+			return m, nil
 		}
+	}
+	// フォームモード時、未処理メッセージ（textinput.BlinkMsg 等）をフォーカス中の入力へ渡す
+	if m.mode != modeNormal && len(m.formInputs) > 0 {
+		var cmd tea.Cmd
+		m.formInputs[m.formFocus], cmd = m.formInputs[m.formFocus].Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -377,13 +812,22 @@ func (m *model) currentSelection() (string, string, bool) {
 
 func (m model) View() string {
 	headerStyle := lipgloss.NewStyle().Bold(true).Padding(0, 1).Foreground(lipgloss.Color("12"))
+	header := headerStyle.Render("devproxy tui") + "  " + m.baseURL
+
+	if m.mode == modeConfirm {
+		return strings.Join([]string{header, m.renderConfirm()}, "\n")
+	}
+
+	if m.mode != modeNormal {
+		return strings.Join([]string{header, m.renderForm()}, "\n")
+	}
+
 	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
 	errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
 	boxStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	activeStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10"))
 	cursorStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
 
-	header := headerStyle.Render("devproxy tui") + "  " + m.baseURL
 	lines := []string{header}
 
 	if m.serverErr != "" {
@@ -395,7 +839,7 @@ func (m model) View() string {
 
 	if len(m.apps) == 0 {
 		lines = append(lines, boxStyle.Render("No applications configured."))
-		lines = append(lines, "Keys: q quit | r refresh")
+		lines = append(lines, "Keys: a add-app | r refresh | q quit")
 		return strings.Join(lines, "\n")
 	}
 
@@ -441,7 +885,7 @@ func (m model) View() string {
 	right := boxStyle.Width(52).Render(strings.Join(targetLines, "\n"))
 
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
-	footer := "Keys: up/down app | left/right target | enter switch | r refresh | q quit"
+	footer := "Keys: up/down app | left/right target | enter switch | a add-app | t add-target | x delete-target | X delete-app | r refresh | q quit"
 
 	lines = append(lines, body, footer)
 	return strings.Join(lines, "\n")
