@@ -1,4 +1,4 @@
-.PHONY: up down test build-test clean-test
+.PHONY: up down validate build-cli test build-test clean-test devproxy
 
 # --- 開発・起動 ---
 up:
@@ -19,6 +19,21 @@ up:
 
 down:
 	docker compose down
+
+# --- 統合 CLI ---
+# 使い方: make devproxy status, make devproxy switch web_server nginx など
+devproxy:
+	@go run ./cmd/devproxy $(filter-out $@,$(MAKECMDGOALS))
+
+# make の引数エラー防止用
+%:
+	@:
+
+build-cli:
+	go build -o devproxy ./cmd/devproxy
+
+validate:
+	@go run ./cmd/devproxy validate
 
 # --- テスト ---
 test:

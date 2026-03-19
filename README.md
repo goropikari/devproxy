@@ -148,3 +148,37 @@ curl -X POST http://localhost:9000/api/switch \
 curl -X POST http://localhost:9000/api/targets \
   -d '{"app_name": "web_server", "target": {"name": "new_app", "host": "host.docker.internal", "port": 8000}}'
 ```
+
+### 状態更新イベント (SSE)
+
+```bash
+curl -N http://localhost:9000/api/events
+```
+
+設定更新時に `data: update` イベントが送信されます。
+
+---
+
+## CLI リファレンス
+
+付属の CLI ツールを使用して、コマンドラインから操作することも可能です。
+
+### ビルド
+
+```bash
+make build-cli
+```
+
+これで `./devproxy` バイナリが作成されます。
+
+### コマンド一覧
+
+| コマンド   | 説明                 | 例                                                            |
+| :--------- | :------------------- | :------------------------------------------------------------ |
+| `status`   | 現在の状態を表示     | `./devproxy status`                                           |
+| `switch`   | ターゲットを切り替え | `./devproxy switch web_server apache`                         |
+| `add`      | ターゲットを追加     | `./devproxy add web_server new_app host.docker.internal 8000` |
+| `validate` | 設定ファイルを検証   | `./devproxy validate`                                         |
+| `tui`      | 対話的な TUI を起動  | `./devproxy tui`                                              |
+
+※ `make devproxy status` のように、`make` 経由で実行することも可能です。

@@ -1,7 +1,7 @@
 services:
   # devproxy: プロキシ本体。すべてのトラフィックをルーティングする
   devproxy:
-    image: envoyproxy/envoy:v1.31-latest
+    image: envoyproxy/envoy:${ENVOY_VERSION:-v1.37-latest}
     restart: always
     ports:
       - "30000-30010:30000-30010"

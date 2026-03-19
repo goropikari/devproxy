@@ -31,16 +31,21 @@ type Server struct {
 	mu     sync.Mutex
 	config *config.Config
 	err    error
+
+	subMu       sync.Mutex
+	subscribers map[chan struct{}]struct{}
 }
 
 func main() {
-	srv := &Server{}
+	srv := &Server{
+		subscribers: make(map[chan struct{}]struct{}),
+	}
 
 	// 設定を読み込む
 	srv.config, srv.err = config.Load(targetsFile)
 	if srv.err != nil {
 		log.Printf("Warning: %s の読み込みに失敗しました: %v", targetsFile, srv.err)
-		
+
 		// エラーがあっても、API 操作のために空の設定をメモリ上に保持する
 		srv.config = &config.Config{
 			Apps: make(map[string]config.AppConfig),
@@ -64,8 +69,10 @@ func main() {
 	// ルーティング設定（静的ファイルと API）
 	http.Handle("/", http.FileServer(http.Dir("static")))
 	http.HandleFunc("/api/state", srv.handleState)
+	http.HandleFunc("/api/events", srv.handleEvents)
 	http.HandleFunc("/api/switch", srv.handleSwitch)
 	http.HandleFunc("/api/targets", srv.handleTargets)
+	http.HandleFunc("/api/apps", srv.handleApps)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -75,6 +82,33 @@ func main() {
 	log.Printf("コントロールサーバーをポート %s で起動します...", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
 		log.Fatalf("サーバー起動エラー: %v", err)
+	}
+}
+
+func (s *Server) subscribe() chan struct{} {
+	ch := make(chan struct{}, 1)
+	s.subMu.Lock()
+	s.subscribers[ch] = struct{}{}
+	s.subMu.Unlock()
+	return ch
+}
+
+func (s *Server) unsubscribe(ch chan struct{}) {
+	s.subMu.Lock()
+	delete(s.subscribers, ch)
+	s.subMu.Unlock()
+	close(ch)
+}
+
+func (s *Server) broadcastUpdate() {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+
+	for ch := range s.subscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -111,7 +145,7 @@ func (s *Server) reloadEnvoy() error {
 		return fmt.Errorf("envoy (%s) への接続失敗: %v", url, err)
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("envoy がエラーを返しました (status %d): %s", resp.StatusCode, string(body))
@@ -119,6 +153,13 @@ func (s *Server) reloadEnvoy() error {
 
 	log.Printf("Envoy 停止要求を送信しました。再起動を待機します...")
 	return nil
+}
+
+// 正常完了時の共通処理: エラークリア → JSON レスポンス送信 → SSE ブロードキャスト
+func (s *Server) sendSuccessResponse(w http.ResponseWriter) {
+	s.err = nil
+	s.sendJSONResponse(w)
+	s.broadcastUpdate()
 }
 
 // 共通の JSON レスポンス送信処理
@@ -147,10 +188,12 @@ func (s *Server) sendJSONResponse(w http.ResponseWriter) {
 	w.Header().Set("Expires", "0")
 	json.NewEncoder(w).Encode(response)
 }
+
 // API ハンドラー: 現在の状態取得
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	updated := false
 
 	// ディスクから最新の設定を読み直す
 	cfg, err := config.Load(targetsFile)
@@ -176,6 +219,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			} else {
 				log.Printf("自動更新が正常に適用されました")
 				s.err = nil
+				updated = true
 			}
 		} else {
 			// 内容が同じでも、直前にエラーがあった場合はクリア
@@ -187,8 +231,43 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-
 	s.sendJSONResponse(w)
+	if updated {
+		s.broadcastUpdate()
+	}
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	ch := s.subscribe()
+	defer s.unsubscribe(ch)
+
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			fmt.Fprint(w, "data: update\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 // API ハンドラー: 対象ターゲットの切り替え
@@ -253,8 +332,7 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.err = nil // 正常に更新できたのでエラーをクリア
-	s.sendJSONResponse(w)
+	s.sendSuccessResponse(w)
 }
 
 // API ハンドラー: 新規ターゲットの追加
@@ -311,6 +389,75 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.err = nil // 正常に更新できたのでエラーをクリア
-	s.sendJSONResponse(w)
+	s.sendSuccessResponse(w)
+}
+
+// API ハンドラー: アプリケーションの作成・更新・削除
+func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var req struct {
+			AppName string           `json:"app_name"`
+			Config  config.AppConfig `json:"config"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if s.config.Apps == nil {
+			s.config.Apps = make(map[string]config.AppConfig)
+		}
+
+		// 新規作成または更新
+		s.config.Apps[req.AppName] = req.Config
+
+		if err := s.config.Save(targetsFile); err != nil {
+			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		if err := s.applyConfig(); err != nil {
+			log.Printf("ApplyConfig エラー: %v", err)
+		}
+
+		s.sendSuccessResponse(w)
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		var req struct {
+			AppName string `json:"app_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if _, ok := s.config.Apps[req.AppName]; !ok {
+			http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+			return
+		}
+
+		delete(s.config.Apps, req.AppName)
+
+		if err := s.config.Save(targetsFile); err != nil {
+			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+			return
+		}
+
+		if err := s.applyConfig(); err != nil {
+			log.Printf("ApplyConfig エラー: %v", err)
+		}
+
+		s.sendSuccessResponse(w)
+		return
+	}
+
+	http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
 }
