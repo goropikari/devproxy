@@ -176,6 +176,36 @@ func (c *Client) DeleteTarget(appName, targetName string) error {
 	return nil
 }
 
+func (c *Client) RenameApp(oldName, newName string) error {
+	payload := map[string]string{"old_name": oldName, "new_name": newName}
+	data, _ := json.Marshal(payload)
+	resp, err := c.httpClient.Post(c.baseURL+"/api/apps/rename", "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("rename app failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func (c *Client) RenameTarget(appName, oldName, newName string) error {
+	payload := map[string]string{"app_name": appName, "old_name": oldName, "new_name": newName}
+	data, _ := json.Marshal(payload)
+	resp, err := c.httpClient.Post(c.baseURL+"/api/targets/rename", "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("rename target failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
 func (c *Client) WaitForUpdate(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/events", nil)
 	if err != nil {
@@ -244,6 +274,10 @@ type deleteAppMsg struct{ err error }
 
 type deleteTargetMsg struct{ err error }
 
+type renameAppMsg struct{ err error }
+
+type renameTargetMsg struct{ err error }
+
 type sseUpdateMsg struct{}
 
 type sseErrMsg struct {
@@ -260,6 +294,8 @@ const (
 	modeNormal mode = iota
 	modeAddApp
 	modeAddTarget
+	modeRenameApp
+	modeRenameTarget
 	modeConfirm
 	modeSearch
 	modeHelp
@@ -286,6 +322,9 @@ type model struct {
 	confirmAction string
 	confirmApp    string
 	confirmTarget string
+
+	renameApp    string
+	renameTarget string
 
 	appSearch   string
 	searchInput textinput.Model
@@ -378,6 +417,18 @@ func deleteAppCmd(c *Client, appName string) tea.Cmd {
 func deleteTargetCmd(c *Client, appName, targetName string) tea.Cmd {
 	return func() tea.Msg {
 		return deleteTargetMsg{err: c.DeleteTarget(appName, targetName)}
+	}
+}
+
+func renameAppCmd(c *Client, oldName, newName string) tea.Cmd {
+	return func() tea.Msg {
+		return renameAppMsg{err: c.RenameApp(oldName, newName)}
+	}
+}
+
+func renameTargetCmd(c *Client, appName, oldName, newName string) tea.Cmd {
+	return func() tea.Msg {
+		return renameTargetMsg{err: c.RenameTarget(appName, oldName, newName)}
 	}
 }
 
@@ -500,6 +551,17 @@ func newAddTargetForm() []textinput.Model {
 	return inputs
 }
 
+func newRenameForm(currentName string) []textinput.Model {
+	inputs := make([]textinput.Model, 1)
+	inputs[0] = textinput.New()
+	inputs[0].Placeholder = "new-name"
+	inputs[0].SetValue(currentName)
+	inputs[0].CharLimit = 64
+	inputs[0].Width = 30
+	inputs[0].Focus()
+	return inputs
+}
+
 func (m model) updateFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "f2":
@@ -579,6 +641,28 @@ func (m model) submitForm() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, addTargetCmd(m.client, appName, config.Target{Name: targetName, Host: host, Port: port})
+	case modeRenameApp:
+		newName := strings.TrimSpace(m.formInputs[0].Value())
+		if newName == "" {
+			m.formErr = "name is required"
+			return m, nil
+		}
+		if newName == m.renameApp {
+			m.mode = modeNormal
+			return m, nil
+		}
+		return m, renameAppCmd(m.client, m.renameApp, newName)
+	case modeRenameTarget:
+		newName := strings.TrimSpace(m.formInputs[0].Value())
+		if newName == "" {
+			m.formErr = "name is required"
+			return m, nil
+		}
+		if newName == m.renameTarget {
+			m.mode = modeNormal
+			return m, nil
+		}
+		return m, renameTargetCmd(m.client, m.renameApp, m.renameTarget, newName)
 	}
 	return m, nil
 }
@@ -603,6 +687,12 @@ func (m model) renderForm() string {
 		}
 		title = fmt.Sprintf("New Target  →  %s", app)
 		labels = []string{"Target Name", "Host", "Port"}
+	case modeRenameApp:
+		title = fmt.Sprintf("Rename App: %s", m.renameApp)
+		labels = []string{"New Name"}
+	case modeRenameTarget:
+		title = fmt.Sprintf("Rename Target: %s", m.renameTarget)
+		labels = []string{"New Name"}
 	}
 
 	// modeAddApp 用: 使用中 listen_port 一覧を収集
@@ -643,6 +733,8 @@ func (m model) renderHelp() string {
 		"",
 		"a             add app",
 		"t             add target (selected app)",
+		"E             rename app (selected)",
+		"e             rename target (selected)",
 		"x             delete target (selected)",
 		"X             delete app (selected)",
 		"/             search apps",
@@ -731,6 +823,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errMsg = ""
 		return m, fetchStateCmd(m.client)
+	case renameAppMsg:
+		if msg.err != nil {
+			m.formErr = msg.err.Error()
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.formInputs = nil
+		m.formErr = ""
+		return m, fetchStateCmd(m.client)
+	case renameTargetMsg:
+		if msg.err != nil {
+			m.formErr = msg.err.Error()
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.formInputs = nil
+		m.formErr = ""
+		return m, fetchStateCmd(m.client)
 	case tea.KeyMsg:
 		if m.mode == modeSearch {
 			return m.updateSearchKey(msg)
@@ -796,6 +906,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.mode = modeAddTarget
 			m.formInputs = newAddTargetForm()
+			m.formFocus = 0
+			m.formErr = ""
+			return m, textinput.Blink
+		case "E":
+			if len(m.apps) == 0 {
+				m.errMsg = "no app selected"
+				return m, nil
+			}
+			m.mode = modeRenameApp
+			m.renameApp = m.apps[m.selectedApp]
+			m.formInputs = newRenameForm(m.renameApp)
+			m.formFocus = 0
+			m.formErr = ""
+			return m, textinput.Blink
+		case "e":
+			app, target, ok := m.currentSelection()
+			if !ok {
+				m.errMsg = "no target selected"
+				return m, nil
+			}
+			m.mode = modeRenameTarget
+			m.renameApp = app
+			m.renameTarget = target
+			m.formInputs = newRenameForm(target)
 			m.formFocus = 0
 			m.formErr = ""
 			return m, textinput.Blink
@@ -977,7 +1111,7 @@ func (m model) View() string {
 		return strings.Join([]string{header, searchLine, m.renderHelp()}, "\n")
 	}
 
-	if m.mode == modeAddApp || m.mode == modeAddTarget {
+	if m.mode == modeAddApp || m.mode == modeAddTarget || m.mode == modeRenameApp || m.mode == modeRenameTarget {
 		return strings.Join([]string{header, searchLine, m.renderForm()}, "\n")
 	}
 

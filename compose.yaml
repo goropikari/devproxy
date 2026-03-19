@@ -13,10 +13,10 @@ services:
       - devproxy-net
 
   # Control: Go サーバー。設定ファイルを生成し、devproxy を制御する
-  control:
+  devproxy-control:
     build: .
     ports:
-      - "9000:9000"
+      - "${CONTROL_PORT:-9000}:9000"
     volumes:
       - ./envoy:/app/envoy
       - ./conf:/app/conf # conf ディレクトリのみをマウント

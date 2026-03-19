@@ -81,6 +81,8 @@ func main() {
 	http.HandleFunc("/api/switch", srv.handleSwitch)
 	http.HandleFunc("/api/targets", srv.handleTargets)
 	http.HandleFunc("/api/apps", srv.handleApps)
+	http.HandleFunc("/api/apps/rename", srv.handleAppsRename)
+	http.HandleFunc("/api/targets/rename", srv.handleTargetsRename)
 	http.HandleFunc("/api/health", srv.handleHealth)
 
 	port := os.Getenv("PORT")
@@ -145,7 +147,7 @@ func (s *Server) applyConfig() error {
 func (s *Server) reloadEnvoy() error {
 	host := os.Getenv("ENVOY_HOST")
 	if host == "" {
-		host = "devproxy" // compose.yml のサービス名に合わせる
+		host = "devproxy" // compose.yaml のサービス名に合わせる
 	}
 	url := fmt.Sprintf("http://%s:9901/quitquitquit", host)
 
@@ -552,6 +554,117 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+}
+
+func (s *Server) handleAppsRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		OldName string `json:"old_name"`
+		NewName string `json:"new_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.config.Apps[req.NewName]; exists {
+		http.Error(w, "新しいアプリ名は既に使用されています", http.StatusConflict)
+		return
+	}
+
+	app, exists := s.config.Apps[req.OldName]
+	if !exists {
+		http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+		return
+	}
+
+	delete(s.config.Apps, req.OldName)
+	s.config.Apps[req.NewName] = app
+
+	if err := s.config.Save(targetsFile); err != nil {
+		http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+		return
+	}
+
+	if err := s.applyConfig(); err != nil {
+		log.Printf("ApplyConfig エラー: %v", err)
+	}
+
+	s.sendSuccessResponse(w)
+}
+
+func (s *Server) handleTargetsRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		AppName string `json:"app_name"`
+		OldName string `json:"old_name"`
+		NewName string `json:"new_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	app, ok := s.config.Apps[req.AppName]
+	if !ok {
+		http.Error(w, "アプリが見つかりません", http.StatusNotFound)
+		return
+	}
+
+	// 新しい名前の重複チェック
+	for _, t := range app.Targets {
+		if t.Name == req.NewName {
+			http.Error(w, "ターゲット名は既に存在します", http.StatusConflict)
+			return
+		}
+	}
+
+	// ターゲットの検索と更新
+	found := false
+	for i, t := range app.Targets {
+		if t.Name == req.OldName {
+			app.Targets[i].Name = req.NewName
+			found = true
+			break
+		}
+	}
+
+	if !found {
+		http.Error(w, "ターゲットが見つかりません", http.StatusNotFound)
+		return
+	}
+
+	// アクティブターゲット名の更新
+	if app.ActiveTarget == req.OldName {
+		app.ActiveTarget = req.NewName
+	}
+
+	s.config.Apps[req.AppName] = app
+
+	if err := s.config.Save(targetsFile); err != nil {
+		http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+		return
+	}
+
+	if err := s.applyConfig(); err != nil {
+		log.Printf("ApplyConfig エラー: %v", err)
+	}
+
+	s.sendSuccessResponse(w)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
