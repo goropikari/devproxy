@@ -30,6 +30,12 @@ until curl -s http://localhost:9000/api/state >/dev/null; do
 done
 echo "Services are ready."
 
+# テスト用アプリケーション設定を作成
+echo "Creating test app via API..."
+curl -fsS -X POST http://localhost:9000/api/apps \
+  -H "Content-Type: application/json" \
+  -d '{"app_name": "web_server", "config": {"listen_port": 30000, "active_target": "", "targets": []}}'
+
 # アプリケーション（バックエンド）の起動
 echo "Starting backend applications..."
 docker run -d --rm --net shared_network --name my-nginx nginx:alpine
@@ -38,21 +44,18 @@ docker run -d --rm --net shared_network --name my-apache httpd:alpine
 # ターゲットの追加
 echo "Adding targets via API..."
 # nginx ターゲットの追加
-curl -X POST http://localhost:9000/api/targets \
+curl -fsS -X POST http://localhost:9000/api/targets \
   -H "Content-Type: application/json" \
-  -d '{"app_name": "web_server", "target": {"name": "nginx", "host": "my-nginx", "port": 80}}' \
-  || (echo "Initial targets.json might be missing web_server key, trying to initialize..." && \
-      echo '{"apps": {"web_server": {"listen_port": 30000, "active_target": "nginx", "targets": [{"name": "nginx", "host": "my-nginx", "port": 80}]}}}' > conf/targets.json && \
-      docker compose restart control && sleep 2)
+  -d '{"app_name": "web_server", "target": {"name": "nginx", "host": "my-nginx", "port": 80}}'
 
 # apache ターゲットの追加
-curl -X POST http://localhost:9000/api/targets \
+curl -fsS -X POST http://localhost:9000/api/targets \
   -H "Content-Type: application/json" \
   -d '{"app_name": "web_server", "target": {"name": "apache", "host": "my-apache", "port": 80}}'
 
 # --- テスト: Nginx ---
 echo "Testing Nginx connection..."
-curl -X POST http://localhost:9000/api/switch \
+curl -fsS -X POST http://localhost:9000/api/switch \
   -H "Content-Type: application/json" \
   -d '{"app_name": "web_server", "target": "nginx"}'
 sleep 2 # Envoy のリロード待機
@@ -68,7 +71,7 @@ fi
 
 # --- テスト: Apache ---
 echo "Testing Apache connection..."
-curl -X POST http://localhost:9000/api/switch \
+curl -fsS -X POST http://localhost:9000/api/switch \
   -H "Content-Type: application/json" \
   -d '{"app_name": "web_server", "target": "apache"}'
 sleep 2 # Envoy のリロード待機
