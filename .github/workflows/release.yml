@@ -15,12 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        goos: [linux, darwin, windows]
+        goos: [linux]
         goarch: [amd64, arm64]
-        exclude:
-          # darwin doesn't support arm64 on older versions, but let's include it for completeness
-          - goos: darwin
-            goarch: arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -41,11 +37,11 @@ jobs:
           mkdir -p build
           go build \
             -ldflags "-X main.version=${VERSION}" \
-            -o build/devproxy-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }} \
+            -o build/devproxy-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }} \
             ./cmd/devproxy
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: devproxy-${{ matrix.goos }}-${{ matrix.goarch }}
           path: build/
@@ -82,7 +78,7 @@ jobs:
           ls -la
 
       - name: Create Release
-        uses: softprops/action-gh-release@c5fd39f6ff5dfa92ed3991667a322f2f52b6d14e # v2
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # 2.6.1
         with:
           files: release/*
           draft: false
