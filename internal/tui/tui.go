@@ -228,6 +228,8 @@ const (
 	modeAddApp
 	modeAddTarget
 	modeConfirm
+	modeSearch
+	modeHelp
 )
 
 type model struct {
@@ -251,14 +253,23 @@ type model struct {
 	confirmAction string
 	confirmApp    string
 	confirmTarget string
+
+	appSearch   string
+	searchInput textinput.Model
 }
 
 func Run(baseURL string) error {
+	searchInput := textinput.New()
+	searchInput.Placeholder = "search app..."
+	searchInput.CharLimit = 128
+	searchInput.Width = 36
+
 	m := model{
 		client:       NewClient(baseURL),
 		baseURL:      baseURL,
 		cfg:          &config.Config{Apps: map[string]config.AppConfig{}},
 		targetCursor: map[string]int{},
+		searchInput:  searchInput,
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
@@ -337,6 +348,35 @@ func (m model) updateConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.confirmAction = ""
 		m.confirmApp = ""
 		m.confirmTarget = ""
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m model) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "enter", "esc", "ctrl+c", "f2":
+		m.mode = modeNormal
+		m.searchInput.Blur()
+		return m, nil
+	case "ctrl+u":
+		m.searchInput.SetValue("")
+		m.appSearch = ""
+		m.syncApps()
+		return m, nil
+	default:
+		var cmd tea.Cmd
+		m.searchInput, cmd = m.searchInput.Update(msg)
+		m.appSearch = strings.TrimSpace(m.searchInput.Value())
+		m.syncApps()
+		return m, cmd
+	}
+}
+
+func (m model) updateHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "?", "esc", "ctrl+c", "f2", "q":
+		m.mode = modeNormal
 		return m, nil
 	}
 	return m, nil
@@ -551,6 +591,37 @@ func (m model) renderForm() string {
 	return boxStyle.Render(strings.Join(lines, "\n"))
 }
 
+func (m model) renderHelp() string {
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	boxStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+
+	lines := []string{
+		titleStyle.Render("Keybindings"),
+		"",
+		"a             add app",
+		"t             add target (selected app)",
+		"x             delete target (selected)",
+		"X             delete app (selected)",
+		"/             search apps",
+		"ctrl+u        clear app search",
+		"r             refresh",
+		"",
+		labelStyle.Render("Form mode:"),
+		"tab/shift+tab move focus",
+		"enter         submit",
+		"ctrl+c/f2     cancel form",
+		"",
+		labelStyle.Render("Confirm mode:"),
+		"y/enter       confirm",
+		"n/ctrl+c/f2   cancel",
+		"",
+		labelStyle.Render("close: ? / esc / q"),
+	}
+
+	return boxStyle.Render(strings.Join(lines, "\n"))
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -618,6 +689,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.errMsg = ""
 		return m, fetchStateCmd(m.client)
 	case tea.KeyMsg:
+		if m.mode == modeSearch {
+			return m.updateSearchKey(msg)
+		}
+		if m.mode == modeHelp {
+			return m.updateHelpKey(msg)
+		}
 		if m.mode == modeConfirm {
 			return m.updateConfirmKey(msg)
 		}
@@ -629,6 +706,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "r":
 			return m, fetchStateCmd(m.client)
+		case "?":
+			m.mode = modeHelp
+			return m, nil
+		case "/":
+			m.mode = modeSearch
+			m.searchInput.SetValue(m.appSearch)
+			m.searchInput.CursorEnd()
+			m.searchInput.Focus()
+			return m, textinput.Blink
+		case "ctrl+u":
+			if m.appSearch != "" {
+				m.appSearch = ""
+				m.searchInput.SetValue("")
+				m.syncApps()
+			}
+			return m, nil
 		case "up", "k":
 			m.moveApp(-1)
 			return m, nil
@@ -702,7 +795,11 @@ func (m *model) syncApps() {
 	}
 
 	m.apps = m.apps[:0]
+	query := strings.ToLower(strings.TrimSpace(m.appSearch))
 	for app := range m.cfg.Apps {
+		if query != "" && !strings.Contains(strings.ToLower(app), query) {
+			continue
+		}
 		m.apps = append(m.apps, app)
 	}
 	sort.Strings(m.apps)
@@ -813,13 +910,32 @@ func (m *model) currentSelection() (string, string, bool) {
 func (m model) View() string {
 	headerStyle := lipgloss.NewStyle().Bold(true).Padding(0, 1).Foreground(lipgloss.Color("12"))
 	header := headerStyle.Render("devproxy tui") + "  " + m.baseURL
-
-	if m.mode == modeConfirm {
-		return strings.Join([]string{header, m.renderConfirm()}, "\n")
+	searchStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	renderWidth := m.width
+	if renderWidth <= 0 {
+		renderWidth = 100
 	}
 
-	if m.mode != modeNormal {
-		return strings.Join([]string{header, m.renderForm()}, "\n")
+	searchLine := "Search (/): "
+	if m.mode == modeSearch {
+		searchLine += m.searchInput.View()
+	} else if m.appSearch != "" {
+		searchLine += m.appSearch
+	} else {
+		searchLine += "(none)"
+	}
+	searchLine = searchStyle.Render(fitText(searchLine, renderWidth-2))
+
+	if m.mode == modeConfirm {
+		return strings.Join([]string{header, searchLine, m.renderConfirm()}, "\n")
+	}
+
+	if m.mode == modeHelp {
+		return strings.Join([]string{header, searchLine, m.renderHelp()}, "\n")
+	}
+
+	if m.mode == modeAddApp || m.mode == modeAddTarget {
+		return strings.Join([]string{header, searchLine, m.renderForm()}, "\n")
 	}
 
 	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
@@ -828,7 +944,7 @@ func (m model) View() string {
 	activeStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10"))
 	cursorStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
 
-	lines := []string{header}
+	lines := []string{header, searchLine}
 
 	if m.serverErr != "" {
 		lines = append(lines, warnStyle.Render("server warning: "+m.serverErr))
@@ -838,8 +954,12 @@ func (m model) View() string {
 	}
 
 	if len(m.apps) == 0 {
-		lines = append(lines, boxStyle.Render("No applications configured."))
-		lines = append(lines, "Keys: a add-app | r refresh | q quit")
+		if m.appSearch != "" {
+			lines = append(lines, boxStyle.Render("No applications match your search."))
+		} else {
+			lines = append(lines, boxStyle.Render("No applications configured."))
+		}
+		lines = append(lines, "Keys: / search | ctrl+u clear-search | a add-app | r refresh | q quit")
 		return strings.Join(lines, "\n")
 	}
 
@@ -885,8 +1005,50 @@ func (m model) View() string {
 	right := boxStyle.Width(52).Render(strings.Join(targetLines, "\n"))
 
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
-	footer := "Keys: up/down app | left/right target | enter switch | a add-app | t add-target | x delete-target | X delete-app | r refresh | q quit"
+	footerItems := []string{"up/down app", "left/right target", "q quit", "? keybind help"}
+	footer := renderFooter(renderWidth, footerItems)
 
 	lines = append(lines, body, footer)
 	return strings.Join(lines, "\n")
+}
+
+func renderFooter(width int, items []string) string {
+	if width <= 0 {
+		width = 100
+	}
+	maxWidth := width - 2
+	if maxWidth < 24 {
+		maxWidth = 24
+	}
+
+	lines := []string{}
+	current := "Keys:"
+	for _, item := range items {
+		candidate := current + " " + item
+		if current != "Keys:" {
+			candidate = current + " | " + item
+		}
+
+		if len(candidate) > maxWidth && current != "Keys:" {
+			lines = append(lines, current)
+			current = item
+			continue
+		}
+		current = candidate
+	}
+	lines = append(lines, current)
+	return strings.Join(lines, "\n")
+}
+
+func fitText(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	if len(s) <= max {
+		return s
+	}
+	if max <= 3 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
 }
