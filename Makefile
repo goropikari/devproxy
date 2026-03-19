@@ -1,4 +1,4 @@
-.PHONY: up down validate build-cli test build-test clean-test devproxy
+.PHONY: up down validate build-cli test test-unit build-test clean-test devproxy
 
 # --- 開発・起動 ---
 up:
@@ -36,6 +36,9 @@ validate:
 	@go run ./cmd/devproxy validate
 
 # --- テスト ---
+test-unit:
+	go test ./...
+
 test:
 	@docker compose -f tests/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
 	@echo ""
