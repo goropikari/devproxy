@@ -1,0 +1,86 @@
+LLM OPERATION GUIDE
+SYSTEM OVERVIEW
+- DevProxy generates Envoy config from current state and uses Envoy as a TCP-based L4 proxy.
+- The control server API updates state, then regenerates/reloads Envoy.
+
+RUNTIME PREREQUISITES
+- DevProxy/control server is expected to run via Docker Compose.
+- Backend containers must join the same Docker network as DevProxy/Envoy.
+- target.host should be resolvable from that network (typically container name).
+- If traffic does not reach backend, check network mismatch and DNS name first.
+- host choice is environment-dependent (container runtime / network topology / DNS scope).
+
+HOST SELECTION BY EXECUTION CONTEXT
+- Backend in same Docker network: use container/service name as host.
+- Backend on host machine: use host name reachable from Envoy container (for example host.docker.internal if available).
+- Backend in another network/VPC: use routable DNS/IP reachable from Envoy runtime.
+
+WHEN AI IS BLOCKED, ASK HUMAN THESE QUESTIONS
+- Where is devproxy running? (local docker compose / remote VM / k8s)
+- Where is backend running? (same docker network / host machine / remote)
+- Which network can Envoy actually reach?
+- What exact host and port should Envoy use for this backend?
+- If docker is used: what is the shared network name, and are both containers attached?
+- Is name resolution expected to use container name, service name, or fixed DNS name?
+- Are there firewall/VPN/proxy constraints between Envoy and backend?
+
+DOMAIN CONCEPTS
+- app: logical service group managed by DevProxy (example: web_server).
+  - listen_port: local port exposed through Envoy for that app.
+  - active_target: currently selected upstream target name.
+- target: concrete upstream endpoint under an app.
+  - fields: name, host, port.
+
+CONCEPT MAPPING TO ENVOY
+- app -> Envoy listener unit.
+- listen_port -> listener.address.socket_address.port_value.
+- active_target -> tcp_proxy.cluster suffix for selected upstream.
+- target.name -> cluster name suffix.
+- target.host/target.port -> cluster.load_assignment endpoint socket_address.
+- Effective route target = <app_name>_<active_target> cluster.
+
+1) Create or update app:
+   devproxy app create <app_name> <listen_port>
+2) Add target:
+   devproxy target add <app_name> <target_name> <host> <port>
+3) Activate target:
+   devproxy switch <app_name> <target_name>
+4) Verify state:
+   devproxy status
+
+HOW TO READ STATUS (AUTONOMOUS CHECK)
+- Columns: APP | PORT | ACTIVE | TARGETS
+- APP: application name
+- PORT: listen_port exposed through Envoy
+- ACTIVE: currently selected target name
+- TARGETS: registered targets as name(host:port)
+- Registration success condition:
+  TARGETS contains <target_name>(<host>:<port>)
+- Switch success condition:
+  ACTIVE equals <target_name>
+- Recovery actions:
+  If target missing -> devproxy target add ...
+  If ACTIVE mismatched -> devproxy switch ...
+  Then run devproxy status again
+
+HTTP/API ERROR HANDLING
+- 404 on target add: app does not exist -> run `devproxy app create ...` first
+- 409 on app create: listen_port conflict -> choose another port and retry
+- 409 on target add: target name already exists -> remove then add
+  devproxy target remove <app_name> <target_name>
+  devproxy target add <app_name> <target_name> <host> <port>
+- 404 on switch: app/target missing -> reconcile with `devproxy status --json`
+- 500: transient/server error -> wait 2s and retry up to 3 times
+
+CONFLICT HANDLING
+- If target already exists, remove then add:
+  devproxy target remove <app_name> <target_name>
+  devproxy target add <app_name> <target_name> <host> <port>
+- If app is no longer needed:
+  devproxy app remove <app_name>
+
+EXAMPLE
+devproxy app create web_server 30000
+devproxy target add web_server nginx my-nginx 80
+devproxy switch web_server nginx
+devproxy status

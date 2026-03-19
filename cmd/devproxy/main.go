@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -25,10 +26,15 @@ type APIResponse struct {
 	Error  string         `json:"error,omitempty"`
 }
 
+//go:embed agent_usage.txt
+var agentUsageText string
+
 func main() {
 	rootCmd := &cobra.Command{
 		Use:           "devproxy",
 		Short:         "DevProxy CLI to manage your development proxy",
+		Long:          "DevProxy CLI for humans and AI agents.",
+		Example:       "  devproxy agent usage\n  devproxy app create web_server 30000\n  devproxy target add web_server nginx my-nginx 80\n  devproxy switch web_server nginx\n  devproxy status",
 		SilenceUsage:  false, // エラー時にヘルプ（Usage）を表示しない
 		SilenceErrors: false, // エラーメッセージ自体は表示する
 	}
@@ -38,15 +44,17 @@ func main() {
 	rootCmd.PersistentFlags().StringVarP(&targetsFile, "file", "f", getEnv("TARGETS_FILE", "conf/targets.json"), "Path to the targets.json file")
 
 	// --- Status Command ---
+	var statusAsJSON bool
 	statusCmd := &cobra.Command{
 		Use:     "status",
 		Short:   "Show current proxy status",
 		Long:    "Fetch and display the current configuration and active targets from the DevProxy control server.",
-		Example: "  devproxy status\n  devproxy status --url http://127.0.0.1:9000",
+		Example: "  devproxy status\n  devproxy status --json\n  devproxy status --url http://127.0.0.1:9000",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return handleStatus(baseURL)
+			return handleStatus(baseURL, statusAsJSON)
 		},
 	}
+	statusCmd.Flags().BoolVar(&statusAsJSON, "json", false, "Print status as JSON for machine parsing")
 
 	// --- Switch Command ---
 	switchCmd := &cobra.Command{
@@ -57,22 +65,6 @@ func main() {
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return handleSwitch(baseURL, args[0], args[1])
-		},
-	}
-
-	// --- Add Command ---
-	addCmd := &cobra.Command{
-		Use:     "add [app] [name] [host] [port]",
-		Short:   "Add a new target to an application",
-		Long:    "Register a new backend target (host and port) for a specific application.",
-		Example: "  devproxy add web_server new_feature host.docker.internal 8080",
-		Args:    cobra.ExactArgs(4),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			port, err := strconv.Atoi(args[3])
-			if err != nil {
-				return fmt.Errorf("invalid port number: %v", args[3])
-			}
-			return handleAdd(baseURL, args[0], args[1], args[2], port)
 		},
 	}
 
@@ -88,19 +80,23 @@ func main() {
 		SilenceUsage: true, // エラー時にヘルプ（Usage）を表示しない
 	}
 
-	// --- Apps Command ---
+	// --- App Command ---
 	appsCmd := &cobra.Command{
-		Use:   "apps",
+		Use:   "app",
 		Short: "Manage applications",
 	}
 
 	appsCreateCmd := &cobra.Command{
 		Use:     "create [app_name] [listen_port]",
 		Short:   "Create or update an application",
+		Long:    "Create a new app or update an existing app. Existing targets/active_target are preserved on update.",
 		Example: "  devproxy apps create my_app 30005",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			port, _ := strconv.Atoi(args[1])
+			port, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("invalid listen_port: %v", args[1])
+			}
 			return handleAppCreate(baseURL, args[0], port)
 		},
 	}
@@ -117,6 +113,57 @@ func main() {
 
 	appsCmd.AddCommand(appsCreateCmd, appsRemoveCmd)
 
+	// --- Target Command ---
+	targetsCmd := &cobra.Command{
+		Use:   "target",
+		Short: "Manage targets",
+		Long:  "Add/remove backend targets under an application.",
+	}
+
+	targetsAddCmd := &cobra.Command{
+		Use:     "add [app_name] [target_name] [host] [port]",
+		Short:   "Add a backend target",
+		Example: "  devproxy targets add web_server nginx my-nginx 80",
+		Args:    cobra.ExactArgs(4),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			port, err := strconv.Atoi(args[3])
+			if err != nil {
+				return fmt.Errorf("invalid port number: %v", args[3])
+			}
+			return handleAdd(baseURL, args[0], args[1], args[2], port)
+		},
+	}
+
+	targetsRemoveCmd := &cobra.Command{
+		Use:     "remove [app_name] [target_name]",
+		Short:   "Remove a backend target",
+		Example: "  devproxy targets remove web_server apache",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return handleTargetRemove(baseURL, args[0], args[1])
+		},
+	}
+
+	targetsCmd.AddCommand(targetsAddCmd, targetsRemoveCmd)
+
+	// --- Agent Command (LLM-oriented guidance) ---
+	agentCmd := &cobra.Command{
+		Use:   "agent",
+		Short: "Commands for AI agent guidance",
+		Long:  "Guidance commands that explain deterministic operation flows for LLM-based agents.",
+	}
+
+	agentUsageCmd := &cobra.Command{
+		Use:   "usage",
+		Short: "Show LLM-oriented operation guide",
+		Long:  "Print a concise, deterministic guide for AI agents including DevProxy domain concepts (app/target) and Envoy context.",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Print(agentUsageText)
+		},
+	}
+
+	agentCmd.AddCommand(agentUsageCmd)
+
 	// --- TUI Command ---
 	tuiCmd := &cobra.Command{
 		Use:     "tui",
@@ -128,7 +175,7 @@ func main() {
 		},
 	}
 
-	rootCmd.AddCommand(statusCmd, switchCmd, addCmd, validateCmd, appsCmd, tuiCmd)
+	rootCmd.AddCommand(statusCmd, switchCmd, validateCmd, appsCmd, targetsCmd, agentCmd, tuiCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
@@ -142,16 +189,19 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-func handleStatus(baseURL string) error {
-	resp, err := http.Get(baseURL + "/api/state")
+func handleStatus(baseURL string, asJSON bool) error {
+	apiResp, err := fetchState(baseURL)
 	if err != nil {
-		return fmt.Errorf("failed to connect to server: %v", err)
+		return err
 	}
-	defer resp.Body.Close()
 
-	var apiResp APIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return fmt.Errorf("error decoding state: %v", err)
+	if asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(apiResp); err != nil {
+			return fmt.Errorf("failed to encode state as json: %v", err)
+		}
+		return nil
 	}
 
 	if apiResp.Error != "" {
@@ -200,12 +250,28 @@ func handleAdd(baseURL, appName, targetName, host string, port int) error {
 }
 
 func handleAppCreate(baseURL, appName string, port int) error {
+	state, err := fetchState(baseURL)
+	if err != nil {
+		return err
+	}
+
+	appCfg := config.AppConfig{
+		ListenPort:   port,
+		ActiveTarget: "",
+		Targets:      []config.Target{},
+	}
+	if state.Config != nil {
+		if existing, ok := state.Config.Apps[appName]; ok {
+			appCfg.ActiveTarget = existing.ActiveTarget
+			if existing.Targets != nil {
+				appCfg.Targets = append([]config.Target(nil), existing.Targets...)
+			}
+		}
+	}
+
 	payload := map[string]interface{}{
 		"app_name": appName,
-		"config": config.AppConfig{
-			ListenPort: port,
-			Targets:    []config.Target{},
-		},
+		"config":   appCfg,
 	}
 	return sendRequest(baseURL+"/api/apps", payload)
 }
@@ -234,6 +300,30 @@ func handleAppRemove(baseURL, appName string) error {
 	return nil
 }
 
+func handleTargetRemove(baseURL, appName, targetName string) error {
+	payload := map[string]string{
+		"app_name":    appName,
+		"target_name": targetName,
+	}
+	data, _ := json.Marshal(payload)
+	req, _ := http.NewRequest(http.MethodDelete, baseURL+"/api/targets", bytes.NewBuffer(data))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("❌ Failed (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	fmt.Println("✅ Success")
+	return nil
+}
+
 func handleValidate(path string) error {
 	fmt.Printf("Validating %s...\n", path)
 	_, err := config.Load(path)
@@ -242,6 +332,26 @@ func handleValidate(path string) error {
 	}
 	fmt.Println("✅ Validation successful: The file format is correct.")
 	return nil
+}
+
+func fetchState(baseURL string) (*APIResponse, error) {
+	resp, err := http.Get(baseURL + "/api/state")
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to server: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("❌ Failed (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	var apiResp APIResponse
+	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		return nil, fmt.Errorf("error decoding state: %v", err)
+	}
+
+	return &apiResp, nil
 }
 
 func sendRequest(url string, payload interface{}) error {

@@ -3,7 +3,7 @@ memo.md
 .env
 
 docs/plan.md
-devproxy
+/devproxy
 bin/devproxy
 
 
