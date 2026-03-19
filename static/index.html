@@ -38,6 +38,12 @@
   <body>
     <h1>DevProxy Control</h1>
 
+    <div id="error-banner" class="app-card error" style="display: none; margin-bottom: 1rem;">
+      <strong>Configuration Error:</strong>
+      <p id="error-message" style="margin: 0.5rem 0 0 0; font-family: monospace; font-size: 0.9rem;"></p>
+      <p style="margin: 0.5rem 0 0 0; font-size: 0.8rem;">Please fix targets.json to resume normal operation.</p>
+    </div>
+
     <div id="app-container">
       <!-- App cards will be injected here -->
       <p>Loading configuration...</p>
@@ -48,6 +54,8 @@
     <script>
     const appContainer = document.getElementById('app-container');
         const messageDiv = document.getElementById('message');
+        const errorBanner = document.getElementById('error-banner');
+        const errorMessage = document.getElementById('error-message');
 
         function showMessage(text, isError = false) {
             messageDiv.textContent = text;
@@ -60,7 +68,15 @@
             try {
                 const res = await fetch('/api/state');
                 const data = await res.json();
-                render(data);
+                
+                if (data.error) {
+                    errorBanner.style.display = 'block';
+                    errorMessage.textContent = data.error;
+                } else {
+                    errorBanner.style.display = 'none';
+                }
+
+                render(data.config || { apps: {} });
             } catch (e) {
                 showMessage('Failed to load state: ' + e.message, true);
             }
@@ -75,18 +91,31 @@
                 });
                 if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
-                render(data);
+                
+                if (data.error) {
+                    errorBanner.style.display = 'block';
+                    errorMessage.textContent = data.error;
+                } else {
+                    errorBanner.style.display = 'none';
+                }
+
+                render(data.config || { apps: {} });
                 showMessage(`Switched ${appName} to ${targetName}`);
             } catch (e) {
                 showMessage('Failed to switch: ' + e.message, true);
             }
         }
 
-        function render(data) {
+        function render(config) {
             appContainer.innerHTML = '';
             
+            if (!config || !config.apps) {
+                appContainer.innerHTML = '<p>No applications configuration available.</p>';
+                return;
+            }
+
             // Sort app names for consistent display
-            const appNames = Object.keys(data.apps).sort();
+            const appNames = Object.keys(config.apps).sort();
 
             if (appNames.length === 0) {
                 appContainer.innerHTML = '<p>No applications defined in targets.json</p>';
@@ -94,7 +123,7 @@
             }
 
             appNames.forEach(appName => {
-                const app = data.apps[appName];
+                const app = config.apps[appName];
                 const card = document.createElement('div');
                 card.className = 'app-card';
 

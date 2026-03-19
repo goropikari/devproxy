@@ -1,21 +1,21 @@
 {
-  "web_server": {
-    "listen_port": 30000,
-    "active_target": "apache",
-    "targets": [
-      {
-        "name": "nginx",
-        "host": "my-nginx",
-        "port": 80
-      },
-      {
-        "name": "apache",
-        "host": "my-apache",
-        "port": 80
-      }
-    ]
-  },
   "apps": {
+    "web_server": {
+      "listen_port": 30000,
+      "active_target": "apache",
+      "targets": [
+        {
+          "name": "nginx",
+          "host": "my-nginx",
+          "port": 80
+        },
+        {
+          "name": "apache",
+          "host": "my-apache",
+          "port": 80
+        }
+      ]
+    },
     "microservice": {
       "listen_port": 30001,
       "active_target": "apache",

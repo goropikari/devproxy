@@ -1,0 +1,7 @@
+services:
+  test-runner:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile.test
+    privileged: true
+    # ホストの docker.sock はマウントしない (完全 DinD)

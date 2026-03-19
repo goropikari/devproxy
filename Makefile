@@ -1,0 +1,36 @@
+.PHONY: up down test build-test clean-test
+
+# --- 開発・起動 ---
+up:
+	@# ネットワークがなければ作成
+	@docker network inspect shared_network >/dev/null 2>&1 || (echo "Creating shared_network..." && docker network create shared_network)
+	@mkdir -p conf
+	@# conf/targets.json がディレクトリなら削除（マウントミス対策）
+	@if [ -d conf/targets.json ]; then \
+		echo "Removing directory 'conf/targets.json' to replace with file..."; \
+		rm -rf conf/targets.json; \
+	fi
+	@# conf/targets.json がなければ空の JSON を作成
+	@if [ ! -f conf/targets.json ]; then \
+		echo "Creating empty conf/targets.json..."; \
+		echo '{"apps": {}}' > conf/targets.json; \
+	fi
+	EXTERNAL_NETWORK_NAME=$${EXTERNAL_NETWORK_NAME:-shared_network} docker compose up -d --build
+
+down:
+	docker compose down
+
+# --- テスト ---
+test:
+	@docker compose -f tests/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+	@echo ""
+	@echo "=========================================="
+	@echo " ✅ SUCCESS: All integration tests passed!"
+	@echo "=========================================="
+	@echo ""
+
+build-test:
+	docker compose -f tests/docker-compose.test.yml build
+
+clean-test:
+	docker compose -f tests/docker-compose.test.yml down -v --rmi local

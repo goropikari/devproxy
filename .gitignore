@@ -5,7 +5,7 @@ memo.md
 docs/plan.md
 
 
-# 設定管理ツールが生成するファイル
-targets.json
+# 設定管理ツールが生成・使用するファイル
+conf/targets.json
 envoy/*.yaml
 !envoy/*.tmpl

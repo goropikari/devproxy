@@ -1,0 +1,14 @@
+FROM docker:27-dind
+
+# テスト実行に必要なツールをインストール
+RUN apk add --no-cache bash curl jq docker-cli-compose
+
+WORKDIR /app
+
+# プロジェクトファイルをコピー
+COPY . .
+
+# テストスクリプトを実行可能にする
+RUN chmod +x tests/integration_test.sh
+
+ENTRYPOINT ["tests/integration_test.sh"]

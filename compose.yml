@@ -19,9 +19,10 @@ services:
       - "9000:9000"
     volumes:
       - ./envoy:/app/envoy
-      - ./targets.json:/app/targets.json
+      - ./conf:/app/conf # conf ディレクトリのみをマウント
     environment:
       - ENVOY_HOST=devproxy
+      - TARGETS_FILE=/app/conf/targets.json
     networks:
       - devproxy-net
 

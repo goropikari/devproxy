@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -12,34 +13,52 @@ import (
 	"github.com/goropikari/devproxy/internal/config"
 )
 
-const (
+var (
 	defaultPort       = "9000"
-	targetsFile       = "targets.json"
+	targetsFile       = "targets.json" // デフォルト値
 	envoyTemplateFile = "envoy/envoy.yaml.tmpl"
 	envoyConfigFile   = "envoy/envoy.yaml"
 )
 
+func init() {
+	// 環境変数から設定ファイルのパスを取得できるようにする
+	if envPath := os.Getenv("TARGETS_FILE"); envPath != "" {
+		targetsFile = envPath
+	}
+}
+
 type Server struct {
 	mu     sync.Mutex
 	config *config.Config
+	err    error
 }
 
 func main() {
 	srv := &Server{}
-	var err error
 
-	// 設定を読み込み、存在しない場合は空で初期化
-	srv.config, err = config.Load(targetsFile)
-	if err != nil {
-		log.Printf("Warning: %s の読み込みに失敗しました: %v。初期設定で作成します。", targetsFile, err)
+	// 設定を読み込む
+	srv.config, srv.err = config.Load(targetsFile)
+	if srv.err != nil {
+		log.Printf("Warning: %s の読み込みに失敗しました: %v", targetsFile, srv.err)
+		
+		// エラーがあっても、API 操作のために空の設定をメモリ上に保持する
 		srv.config = &config.Config{
 			Apps: make(map[string]config.AppConfig),
 		}
+
+		// ファイルが存在しないだけならエラーとはみなさない（正常な初期状態）
+		if os.IsNotExist(srv.err) {
+			srv.err = nil
+		}
 	}
 
-	// 初期 Envoy 設定を生成
-	if err := srv.regenerateEnvoyConfig(); err != nil {
-		log.Fatalf("初期 Envoy 設定の生成に失敗しました: %v", err)
+	// 設定が正常な場合のみ、初期 Envoy 設定を生成
+	if srv.err == nil {
+		if err := srv.regenerateEnvoyConfig(); err != nil {
+			log.Fatalf("初期 Envoy 設定の生成に失敗しました: %v", err)
+		}
+	} else {
+		log.Printf("設定エラーがあるため、Envoy の初期設定生成をスキップします。")
 	}
 
 	// ルーティング設定（静的ファイルと API）
@@ -67,31 +86,109 @@ func (s *Server) regenerateEnvoyConfig() error {
 	return s.config.GenerateEnvoyConfig(envoyTemplateFile, envoyConfigFile)
 }
 
-// Envoy サービスを停止させ、docker compose によって再起動をトリガー
-func (s *Server) reloadEnvoy() error {
-	// ホスト名を環境変数から取得（デフォルト: envoy）
-	host := os.Getenv("ENVOY_HOST")
-	if host == "" {
-		host = "envoy"
+// Envoy 設定を生成し、Envoy を再起動
+func (s *Server) applyConfig() error {
+	if err := s.regenerateEnvoyConfig(); err != nil {
+		return fmt.Errorf("Envoy 設定生成エラー: %w", err)
 	}
-	url := fmt.Sprintf("http://%s:9901/quitquitquit", host)
 
-	// Envoy の Admin API を叩いてプロセスを終了させる
-	// コンテナは restart: always 設定により自動的に再起動される
-	resp, err := http.Post(url, "text/plain", nil)
-	if err != nil {
-		return fmt.Errorf("envoy 再起動信号の送信に失敗: %v", err)
+	if err := s.reloadEnvoy(); err != nil {
+		log.Printf("Warning: Envoy リロードに失敗しました (Envoy が起動していない可能性があります): %v", err)
 	}
-	defer resp.Body.Close()
-	log.Printf("Envoy 停止要求を %s へ送信しました (status %d)", url, resp.StatusCode)
 	return nil
 }
 
+// Envoy サービスを停止させ、docker compose によって再起動をトリガー
+func (s *Server) reloadEnvoy() error {
+	host := os.Getenv("ENVOY_HOST")
+	if host == "" {
+		host = "devproxy" // compose.yml のサービス名に合わせる
+	}
+	url := fmt.Sprintf("http://%s:9901/quitquitquit", host)
+
+	resp, err := http.Post(url, "text/plain", nil)
+	if err != nil {
+		return fmt.Errorf("envoy (%s) への接続失敗: %v", url, err)
+	}
+	defer resp.Body.Close()
+	
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("envoy がエラーを返しました (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	log.Printf("Envoy 停止要求を送信しました。再起動を待機します...")
+	return nil
+}
+
+// 共通の JSON レスポンス送信処理
+func (s *Server) sendJSONResponse(w http.ResponseWriter) {
+	var errMsg string
+	conf := s.config
+	if s.err != nil {
+		errMsg = s.err.Error()
+	}
+	// エラーがあっても frontend が壊れないよう最低限の構造を返す
+	if conf == nil {
+		conf = &config.Config{Apps: make(map[string]config.AppConfig)}
+	}
+
+	response := struct {
+		Config *config.Config `json:"config"`
+		Error  string         `json:"error,omitempty"`
+	}{
+		Config: conf,
+		Error:  errMsg,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+	json.NewEncoder(w).Encode(response)
+}
 // API ハンドラー: 現在の状態取得
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	json.NewEncoder(w).Encode(s.config)
+
+	// ディスクから最新の設定を読み直す
+	cfg, err := config.Load(targetsFile)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			if s.err == nil || s.err.Error() != err.Error() {
+				log.Printf("Warning: %s の読み取りに失敗: %v", targetsFile, err)
+			}
+			s.err = err
+		}
+	} else {
+		// 以前の設定と比較して変更があれば、Envoy 設定を更新
+		// メモリ上の構造体を JSON 化して比較する
+		oldJSON, _ := json.Marshal(s.config)
+		newJSON, _ := json.Marshal(cfg)
+
+		if string(oldJSON) != string(newJSON) {
+			log.Printf("ディスク上の設定変更を検知しました (JSON 内容の差分あり)。Envoy を更新します...")
+			s.config = cfg
+			if err := s.applyConfig(); err != nil {
+				log.Printf("自動更新適用エラー: %v", err)
+				s.err = err
+			} else {
+				log.Printf("自動更新が正常に適用されました")
+				s.err = nil
+			}
+		} else {
+			// 内容が同じでも、直前にエラーがあった場合はクリア
+			if s.err != nil {
+				log.Printf("設定エラーが解消されました")
+				s.err = nil
+			}
+			s.config = cfg // 必要に応じてポインタを更新
+		}
+	}
+
+
+	s.sendJSONResponse(w)
 }
 
 // API ハンドラー: 対象ターゲットの切り替え
@@ -112,6 +209,13 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.config == nil {
+		s.config = &config.Config{Apps: make(map[string]config.AppConfig)}
+	}
+	if s.config.Apps == nil {
+		s.config.Apps = make(map[string]config.AppConfig)
+	}
 
 	app, ok := s.config.Apps[req.AppName]
 	if !ok {
@@ -143,17 +247,14 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Envoy 設定生成とリロード
-	if err := s.regenerateEnvoyConfig(); err != nil {
-		log.Printf("Envoy 設定生成エラー: %v", err)
-		http.Error(w, "設定生成に失敗しました", http.StatusInternalServerError)
+	if err := s.applyConfig(); err != nil {
+		log.Printf("ApplyConfig エラー: %v", err)
+		http.Error(w, "プロキシ設定の更新に失敗しました", http.StatusInternalServerError)
 		return
 	}
 
-	if err := s.reloadEnvoy(); err != nil {
-		log.Printf("Envoy リロードエラー: %v", err)
-	}
-
-	json.NewEncoder(w).Encode(s.config)
+	s.err = nil // 正常に更新できたのでエラーをクリア
+	s.sendJSONResponse(w)
 }
 
 // API ハンドラー: 新規ターゲットの追加
@@ -174,6 +275,13 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.config == nil {
+		s.config = &config.Config{Apps: make(map[string]config.AppConfig)}
+	}
+	if s.config.Apps == nil {
+		s.config.Apps = make(map[string]config.AppConfig)
+	}
 
 	app, ok := s.config.Apps[req.AppName]
 	if !ok {
@@ -197,14 +305,12 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.regenerateEnvoyConfig(); err != nil {
+	if err := s.applyConfig(); err != nil {
+		log.Printf("ApplyConfig エラー: %v", err)
 		http.Error(w, "プロキシ設定の更新に失敗しました", http.StatusInternalServerError)
 		return
 	}
 
-	if err := s.reloadEnvoy(); err != nil {
-		log.Printf("Envoy リロードエラー: %v", err)
-	}
-
-	json.NewEncoder(w).Encode(s.config)
+	s.err = nil // 正常に更新できたのでエラーをクリア
+	s.sendJSONResponse(w)
 }
