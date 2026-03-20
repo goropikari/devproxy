@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"text/template"
 )
 
@@ -23,7 +24,8 @@ type AppConfig struct {
 
 // Config はシステム全体のアプリケーション設定マップを保持します
 type Config struct {
-	Apps map[string]AppConfig `json:"apps"`
+	Apps     map[string]AppConfig `json:"apps"`
+	AppOrder []string             `json:"app_order"`
 }
 
 // Load は指定された JSON ファイルから設定を読み込みます
@@ -35,6 +37,16 @@ func Load(path string) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, err
+	}
+	if cfg.Apps == nil {
+		cfg.Apps = make(map[string]AppConfig)
+	}
+	if cfg.AppOrder == nil {
+		cfg.AppOrder = make([]string, 0, len(cfg.Apps))
+		for k := range cfg.Apps {
+			cfg.AppOrder = append(cfg.AppOrder, k)
+		}
+		sort.Strings(cfg.AppOrder)
 	}
 	return &cfg, nil
 }

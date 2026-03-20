@@ -2,8 +2,9 @@
 
 # --- 開発・起動 ---
 up:
-	@# ネットワークがなければ作成
-	@docker network inspect shared_network >/dev/null 2>&1 || (echo "Creating shared_network..." && docker network create shared_network)
+	@# EXTERNAL_NETWORK_NAME があればそれを使う、なければ shared_network
+	@NETWORK_NAME=$${EXTERNAL_NETWORK_NAME:-shared_network}; \
+	docker network inspect $$NETWORK_NAME >/dev/null 2>&1 || (echo "Creating network '$$NETWORK_NAME'..." && docker network create $$NETWORK_NAME)
 	@mkdir -p conf
 	@# conf/targets.json がディレクトリなら削除（マウントミス対策）
 	@if [ -d conf/targets.json ]; then \

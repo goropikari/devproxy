@@ -206,6 +206,21 @@ func (c *Client) RenameTarget(appName, oldName, newName string) error {
 	return nil
 }
 
+func (c *Client) SetAppOrder(order []string) error {
+	payload := map[string]interface{}{"app_order": order}
+	data, _ := json.Marshal(payload)
+	resp, err := c.httpClient.Post(c.baseURL+"/api/apps/order", "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("set app order failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
 func (c *Client) WaitForUpdate(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/events", nil)
 	if err != nil {
@@ -277,6 +292,8 @@ type deleteTargetMsg struct{ err error }
 type renameAppMsg struct{ err error }
 
 type renameTargetMsg struct{ err error }
+
+type setAppOrderMsg struct{ err error }
 
 type sseUpdateMsg struct{}
 
@@ -429,6 +446,12 @@ func renameAppCmd(c *Client, oldName, newName string) tea.Cmd {
 func renameTargetCmd(c *Client, appName, oldName, newName string) tea.Cmd {
 	return func() tea.Msg {
 		return renameTargetMsg{err: c.RenameTarget(appName, oldName, newName)}
+	}
+}
+
+func setAppOrderCmd(c *Client, order []string) tea.Cmd {
+	return func() tea.Msg {
+		return setAppOrderMsg{err: c.SetAppOrder(order)}
 	}
 }
 
@@ -740,6 +763,8 @@ func (m model) renderHelp() string {
 		"/             search apps",
 		"ctrl+u        clear app search",
 		"r             refresh",
+		"K             move app up",
+		"J             move app down",
 		"",
 		labelStyle.Render("Form mode:"),
 		"tab/shift+tab move focus",
@@ -841,6 +866,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.formInputs = nil
 		m.formErr = ""
 		return m, fetchStateCmd(m.client)
+	case setAppOrderMsg:
+		if msg.err != nil {
+			m.errMsg = msg.err.Error()
+			return m, nil
+		}
+		return m, fetchStateCmd(m.client)
 	case tea.KeyMsg:
 		if m.mode == modeSearch {
 			return m.updateSearchKey(msg)
@@ -881,6 +912,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			m.moveApp(1)
 			return m, nil
+		case "K":
+			return m.moveAppOrder(-1)
+		case "J":
+			return m.moveAppOrder(1)
 		case "left", "h":
 			m.moveTarget(-1)
 			return m, nil
@@ -973,13 +1008,39 @@ func (m *model) syncApps() {
 
 	m.apps = m.apps[:0]
 	query := strings.ToLower(strings.TrimSpace(m.appSearch))
-	for app := range m.cfg.Apps {
-		if query != "" && !strings.Contains(strings.ToLower(app), query) {
-			continue
+
+	if query == "" {
+		// 検索中ではない場合は AppOrder に従う
+		for _, app := range m.cfg.AppOrder {
+			if _, exists := m.cfg.Apps[app]; exists {
+				m.apps = append(m.apps, app)
+			}
 		}
-		m.apps = append(m.apps, app)
+		// AppOrder に含まれていないアプリ（もしあれば）を最後に追加
+		for app := range m.cfg.Apps {
+			found := false
+			for _, orderedApp := range m.cfg.AppOrder {
+				if app == orderedApp {
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.apps = append(m.apps, app)
+			}
+		}
+		if len(m.cfg.AppOrder) == 0 {
+			sort.Strings(m.apps)
+		}
+	} else {
+		// 検索中の場合はフィルタリングしてアルファベット順
+		for app := range m.cfg.Apps {
+			if strings.Contains(strings.ToLower(app), query) {
+				m.apps = append(m.apps, app)
+			}
+		}
+		sort.Strings(m.apps)
 	}
-	sort.Strings(m.apps)
 
 	if len(m.apps) == 0 {
 		m.selectedApp = 0
@@ -1045,6 +1106,24 @@ func (m *model) moveApp(delta int) {
 		m.selectedApp = len(m.apps) - 1
 	}
 	m.ensureTargetCursor(m.apps[m.selectedApp])
+}
+
+func (m model) moveAppOrder(delta int) (tea.Model, tea.Cmd) {
+	if m.appSearch != "" || len(m.apps) <= 1 {
+		return m, nil
+	}
+
+	newIdx := m.selectedApp + delta
+	if newIdx < 0 || newIdx >= len(m.apps) {
+		return m, nil
+	}
+
+	// Swap in m.apps
+	m.apps[m.selectedApp], m.apps[newIdx] = m.apps[newIdx], m.apps[m.selectedApp]
+	m.selectedApp = newIdx
+
+	// Save the order to server
+	return m, setAppOrderCmd(m.client, m.apps)
 }
 
 func (m *model) moveTarget(delta int) {

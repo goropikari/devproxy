@@ -6,7 +6,9 @@ admin:
 
 static_resources:
   listeners:
-{{- range $appName, $app := .Apps }}
+{{- range .AppOrder }}
+{{- $appName := . }}
+{{- $app := index $.Apps $appName }}
   - name: listener_{{ $appName }}
     address:
       socket_address:
@@ -22,7 +24,9 @@ static_resources:
 {{- end }}
 
   clusters:
-{{- range $appName, $app := .Apps }}
+{{- range .AppOrder }}
+{{- $appName := . }}
+{{- $app := index $.Apps $appName }}
 {{- range $app.Targets }}
   - name: {{ $appName }}_{{ .Name }}
     connect_timeout: 5s

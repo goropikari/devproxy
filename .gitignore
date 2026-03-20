@@ -5,6 +5,7 @@ memo.md
 docs/plan.md
 /devproxy
 bin/devproxy
+bin/server
 compose.override.yml
 compose.override.yaml
 

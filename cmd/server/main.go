@@ -56,7 +56,8 @@ func main() {
 
 		// エラーがあっても、API 操作のために空の設定をメモリ上に保持する
 		srv.config = &config.Config{
-			Apps: make(map[string]config.AppConfig),
+			Apps:     make(map[string]config.AppConfig),
+			AppOrder: []string{},
 		}
 
 		// ファイルが存在しないだけならエラーとはみなさない（正常な初期状態）
@@ -82,6 +83,7 @@ func main() {
 	http.HandleFunc("/api/targets", srv.handleTargets)
 	http.HandleFunc("/api/apps", srv.handleApps)
 	http.HandleFunc("/api/apps/rename", srv.handleAppsRename)
+	http.HandleFunc("/api/apps/order", srv.handleAppOrder)
 	http.HandleFunc("/api/targets/rename", srv.handleTargetsRename)
 	http.HandleFunc("/api/health", srv.handleHealth)
 
@@ -186,6 +188,9 @@ func (s *Server) sendJSONResponse(w http.ResponseWriter) {
 	}
 	if conf.Apps == nil {
 		conf.Apps = make(map[string]config.AppConfig)
+	}
+	if conf.AppOrder == nil {
+		conf.AppOrder = []string{}
 	}
 	for name, app := range conf.Apps {
 		if app.Targets == nil {
@@ -496,7 +501,8 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 新規作成の場合のみ、listen_port の重複を検証する
-		if existing, exists := s.config.Apps[req.AppName]; !exists || existing.ListenPort != req.Config.ListenPort {
+		existingApp, exists := s.config.Apps[req.AppName]
+		if !exists || existingApp.ListenPort != req.Config.ListenPort {
 			for name, app := range s.config.Apps {
 				if name != req.AppName && app.ListenPort == req.Config.ListenPort {
 					http.Error(w, fmt.Sprintf("listen port %d は %s で既に使用されています", req.Config.ListenPort, name), http.StatusConflict)
@@ -507,6 +513,11 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 
 		// 新規作成または更新
 		s.config.Apps[req.AppName] = req.Config
+
+		// 新規作成時に AppOrder に追加
+		if !exists {
+			s.config.AppOrder = append(s.config.AppOrder, req.AppName)
+		}
 
 		if err := s.config.Save(targetsFile); err != nil {
 			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
@@ -539,6 +550,14 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 		}
 
 		delete(s.config.Apps, req.AppName)
+
+		// AppOrder から削除
+		for i, name := range s.config.AppOrder {
+			if name == req.AppName {
+				s.config.AppOrder = append(s.config.AppOrder[:i], s.config.AppOrder[i+1:]...)
+				break
+			}
+		}
 
 		if err := s.config.Save(targetsFile); err != nil {
 			http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
@@ -587,6 +606,14 @@ func (s *Server) handleAppsRename(w http.ResponseWriter, r *http.Request) {
 
 	delete(s.config.Apps, req.OldName)
 	s.config.Apps[req.NewName] = app
+
+	// AppOrder の更新
+	for i, name := range s.config.AppOrder {
+		if name == req.OldName {
+			s.config.AppOrder[i] = req.NewName
+			break
+		}
+	}
 
 	if err := s.config.Save(targetsFile); err != nil {
 		http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
@@ -667,6 +694,41 @@ func (s *Server) handleTargetsRename(w http.ResponseWriter, r *http.Request) {
 	s.sendSuccessResponse(w)
 }
 
+func (s *Server) handleAppOrder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		AppOrder []string `json:"app_order"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// 検証: AppOrder に含まれる全アプリが存在するか
+	for _, appName := range req.AppOrder {
+		if _, exists := s.config.Apps[appName]; !exists {
+			http.Error(w, fmt.Sprintf("アプリ '%s' が見つかりません", appName), http.StatusBadRequest)
+			return
+		}
+	}
+
+	s.config.AppOrder = req.AppOrder
+
+	if err := s.config.Save(targetsFile); err != nil {
+		http.Error(w, "設定の保存に失敗しました", http.StatusInternalServerError)
+		return
+	}
+
+	s.sendSuccessResponse(w)
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "許可されていないメソッド", http.StatusMethodNotAllowed)
@@ -718,7 +780,10 @@ func cloneConfig(src *config.Config) *config.Config {
 	if src == nil {
 		return &config.Config{Apps: make(map[string]config.AppConfig)}
 	}
-	dst := &config.Config{Apps: make(map[string]config.AppConfig, len(src.Apps))}
+	dst := &config.Config{
+		Apps:     make(map[string]config.AppConfig, len(src.Apps)),
+		AppOrder: append([]string(nil), src.AppOrder...),
+	}
 	for name, app := range src.Apps {
 		cloned := config.AppConfig{
 			ListenPort:   app.ListenPort,
