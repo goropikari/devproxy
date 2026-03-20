@@ -27,17 +27,15 @@ git clone https://github.com/goropikari/devproxy.git
 cd devproxy
 ```
 
-1. **ネットワークの作成** (推奨)
-
-```bash
-docker network create shared_network
-```
-
 1. **起動**
 
 ```bash
 # 自動的に設定ファイル (targets.json) が作成され、起動します
+# デフォルトでは 'shared_network' という名前の Docker ネットワークが作成・使用されます
 make up
+
+# 独自のネットワーク名を使用する場合:
+# EXTERNAL_NETWORK_NAME=my-custom-net make up
 ```
 
 これだけで、Envoy プロキシと管理サーバーが立ち上がります。
@@ -53,22 +51,19 @@ make up
 
 手動で `docker run` したコンテナに接続する例です。
 
-1. **ネットワークの作成**
-   すべてのコンテナが通信できるよう、ネットワークを作成します。
-
-```bash
-docker network create shared_network
-```
-
 1. **devproxy の起動**
 
 ```bash
-# EXTERNAL_NETWORK_NAME=shared_network (デフォルト) で起動
+# デフォルトのネットワーク名 (shared_network) で起動
+# ネットワークが存在しない場合は自動的に作成されます
 make up
+
+# 別のネットワーク名を指定する場合:
+# EXTERNAL_NETWORK_NAME=my-app-network make up
 ```
 
-1. **アプリケーションの起動**
-   同じネットワークに参加させて、Nginx と Apache を起動します。
+2. **アプリケーションの起動**
+   devproxy が使用しているネットワークに参加させて、Nginx と Apache を起動します。
 
 ```bash
 # Nginx を起動 (コンテナ名: my-nginx)
@@ -149,6 +144,15 @@ curl -X POST http://localhost:9000/api/targets \
   -d '{"app_name": "web_server", "target": {"name": "new_app", "host": "host.docker.internal", "port": 8000}}'
 ```
 
+### アプリケーションの並び順変更
+
+TUI での表示順序や Envoy 設定の生成順序を変更します。
+
+```bash
+curl -X POST http://localhost:9000/api/apps/order \
+  -d '{"app_order": ["app_b", "app_a"]}'
+```
+
 ### 状態更新イベント (SSE)
 
 ```bash
@@ -182,3 +186,21 @@ make build-cli
 | `tui`      | 対話的な TUI を起動  | `./devproxy tui`                                              |
 
 ※ `make devproxy status` のように、`make` 経由で実行することも可能です。
+
+### TUI 操作
+
+`./devproxy tui` で起動する TUI では、以下のキー操作が可能です。
+
+- `up` / `down` (または `k` / `j`): アプリケーションの選択
+- `left` / `right` (または `h` / `l`): ターゲットの選択
+- `enter` / `space`: 選択したターゲットへの切り替え
+- `K` / `J` (Shift+K/J): **アプリケーションの並び順を変更 (上に移動 / 下に移動)**
+- `/`: アプリケーションの検索
+- `a`: 新規アプリケーションの追加
+- `t`: 選択中のアプリケーションにターゲットを追加
+- `E`: アプリケーション名の変更
+- `e`: ターゲット名の変更
+- `x`: ターゲットの削除
+- `X`: アプリケーションの削除
+- `?`: ヘルプの表示
+- `q` / `esc`: 終了

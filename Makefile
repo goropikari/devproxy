@@ -16,6 +16,9 @@ up:
 		echo "Creating empty conf/targets.json..."; \
 		echo '{"apps": {}}' > conf/targets.json; \
 	fi
+	@if [ ! -f envoy/envoy.yaml ]; then \
+		touch envoy/envoy.yaml; \
+	fi
 	EXTERNAL_NETWORK_NAME=$${EXTERNAL_NETWORK_NAME:-shared_network} docker compose up -d --build
 
 down:

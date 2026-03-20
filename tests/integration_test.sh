@@ -14,13 +14,13 @@ echo "Docker started."
 
 # ネットワークの作成
 echo "Creating shared network..."
-docker network create shared_network
+docker network inspect shared_network >/dev/null 2>&1 || docker network create shared_network
 
 # devproxy のビルドと起動
 echo "Starting devproxy..."
 # 空の conf/targets.json を作成してマウントエラーを防ぐ
 mkdir -p conf
-touch conf/targets.json
+echo '{"apps": {}, "app_order": []}' > conf/targets.json
 EXTERNAL_NETWORK_NAME=shared_network docker compose up -d --build
 
 # サービスが立ち上がるのを待機
@@ -58,32 +58,48 @@ echo "Testing Nginx connection..."
 curl -fsS -X POST http://localhost:9000/api/switch \
   -H "Content-Type: application/json" \
   -d '{"app_name": "web_server", "target": "nginx"}'
-sleep 2 # Envoy のリロード待機
 
-RESPONSE=$(curl -s http://localhost:30000)
-if [[ $RESPONSE == *"Welcome to nginx!"* ]]; then
-  echo "SUCCESS: Nginx response confirmed."
-else
-  echo "FAILURE: Nginx response not found."
-  echo "Response: $RESPONSE"
-  exit 1
-fi
+# Envoy のリロード待機と接続確認
+echo "Waiting for Nginx response..."
+MAX_RETRIES=20
+COUNT=0
+until curl -s http://localhost:30000 | grep -q "Welcome to nginx!"; do
+  sleep 1
+  COUNT=$((COUNT+1))
+  if [ $COUNT -ge $MAX_RETRIES ]; then
+    echo "FAILURE: Nginx response not found after $MAX_RETRIES retries."
+    echo "Actual response:"
+    curl -v http://localhost:30000 || true
+    # Envoy の状態を確認
+    echo "Devproxy Control state:"
+    curl -s http://localhost:9000/api/state || true
+    exit 1
+  fi
+done
+echo "SUCCESS: Nginx response confirmed."
 
 # --- テスト: Apache ---
 echo "Testing Apache connection..."
 curl -fsS -X POST http://localhost:9000/api/switch \
   -H "Content-Type: application/json" \
   -d '{"app_name": "web_server", "target": "apache"}'
-sleep 2 # Envoy のリロード待機
 
-RESPONSE=$(curl -s http://localhost:30000)
-if [[ $RESPONSE == *"It works!"* ]]; then
-  echo "SUCCESS: Apache response confirmed."
-else
-  echo "FAILURE: Apache response not found."
-  echo "Response: $RESPONSE"
-  exit 1
-fi
+# Envoy のリロード待機と接続確認
+echo "Waiting for Apache response..."
+COUNT=0
+until curl -s http://localhost:30000 | grep -q "It works!"; do
+  sleep 1
+  COUNT=$((COUNT+1))
+  if [ $COUNT -ge $MAX_RETRIES ]; then
+    echo "FAILURE: Apache response not found after $MAX_RETRIES retries."
+    echo "Actual response:"
+    curl -v http://localhost:30000 || true
+    echo "Devproxy Control state:"
+    curl -s http://localhost:9000/api/state || true
+    exit 1
+  fi
+done
+echo "SUCCESS: Apache response confirmed."
 
 echo "All integration tests passed!"
 

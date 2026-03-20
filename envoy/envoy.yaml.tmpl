@@ -9,6 +9,7 @@ static_resources:
 {{- range .AppOrder }}
 {{- $appName := . }}
 {{- $app := index $.Apps $appName }}
+{{- if $app.ActiveTarget }}
   - name: listener_{{ $appName }}
     address:
       socket_address:
@@ -21,6 +22,7 @@ static_resources:
           "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
           stat_prefix: ingress_tcp
           cluster: {{ $appName }}_{{ $app.ActiveTarget }}
+{{- end }}
 {{- end }}
 
   clusters:
