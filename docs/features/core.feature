@@ -62,7 +62,7 @@
       }
       """
     ならば "targets.json" の "app_a" 配下にターゲット "a3" が含まれる
-    かつ Envoy 設定にクラスタ "app_a_a3" が含まれる
+    かつ Envoy 設定にクラスタ "app_a.a3" が含まれる
 
   シナリオ: 新しいアプリを作成する
     もし "/api/apps" に次のペイロードで POST リクエストを送る:
@@ -121,3 +121,26 @@
     もし "/api/health" に GET リクエストを送る
     ならば レスポンスの JSON に "targets.app_a.a1.alive" が含まれる
     かつ レスポンスの JSON に "targets.app_a.a1.latency_ms" が含まれる
+
+  シナリオ: 不正な名前のアプリ/ターゲット作成は拒否される
+    もし "/api/apps" に次のペイロードで POST リクエストを送る:
+      """
+      {
+        "app_name": "app.invalid",
+        "config": {
+          "listen_port": 8083,
+          "active_target": "",
+          "targets": []
+        }
+      }
+      """
+    ならば レスポンスのステータスコードは 400 である
+
+    もし "/api/targets" に次のペイロードで POST リクエストを送る:
+      """
+      {
+        "app_name": "app_a",
+        "target": { "name": "target.invalid", "host": "host.docker.internal", "port": 3004 }
+      }
+      """
+    ならば レスポンスのステータスコードは 400 である

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goropikari/devproxy/internal/config"
+	"github.com/goropikari/devproxy/internal/domain"
 )
 
 var (
@@ -372,6 +373,11 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if _, err := domain.NewTargetName(req.NewTarget.Name); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
@@ -489,6 +495,12 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+
+		if _, err := domain.NewAppName(req.AppName); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
 		if req.Config.Targets == nil {
 			req.Config.Targets = []config.Target{}
 		}
@@ -590,6 +602,11 @@ func (s *Server) handleAppsRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := domain.NewAppName(req.NewName); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -639,6 +656,11 @@ func (s *Server) handleTargetsRename(w http.ResponseWriter, r *http.Request) {
 		NewName string `json:"new_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if _, err := domain.NewTargetName(req.NewName); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

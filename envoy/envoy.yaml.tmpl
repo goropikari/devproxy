@@ -21,7 +21,7 @@ static_resources:
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
           stat_prefix: ingress_tcp
-          cluster: {{ $appName }}_{{ $app.ActiveTarget }}
+          cluster: {{ $appName }}.{{ $app.ActiveTarget }}
 {{- end }}
 {{- end }}
 
@@ -30,13 +30,13 @@ static_resources:
 {{- $appName := . }}
 {{- $app := index $.Apps $appName }}
 {{- range $app.Targets }}
-  - name: {{ $appName }}_{{ .Name }}
+  - name: {{ $appName }}.{{ .Name }}
     connect_timeout: 5s
     type: LOGICAL_DNS
     dns_lookup_family: V4_ONLY 
     lb_policy: ROUND_ROBIN
     load_assignment:
-      cluster_name: {{ $appName }}_{{ .Name }}
+      cluster_name: {{ $appName }}.{{ .Name }}
       endpoints:
       - lb_endpoints:
         - endpoint:
