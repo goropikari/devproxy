@@ -14,7 +14,7 @@ services:
 
   # Control: Go サーバー。設定ファイルを生成し、devproxy を制御する
   devproxy-control:
-    build: .
+    image: goropikari/devproxy
     ports:
       - "${CONTROL_PORT:-9000}:9000"
     volumes:

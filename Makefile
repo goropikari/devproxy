@@ -1,4 +1,4 @@
-.PHONY: up down validate build-cli test test-unit build-test clean-test devproxy fmt
+.PHONY: up down validate build-cli test test-unit build-test clean-test devproxy fmt docker-build docker-push
 
 # --- 開発・起動 ---
 up:
@@ -35,6 +35,12 @@ devproxy:
 
 build-cli:
 	go build -ldflags "-X main.version=$(shell git describe --tags --always)" -o bin/devproxy ./cmd/devproxy
+
+docker-build:
+	docker build -t goropikari/devproxy .
+
+docker-push:
+	docker push goropikari/devproxy:latest
 
 validate:
 	@go run ./cmd/devproxy validate
