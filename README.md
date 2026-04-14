@@ -1,5 +1,7 @@
 # devproxy
 
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/goropikari/devproxy)
+
 Envoy Proxy を利用した、ローカル開発環境向けの Web アプリケーション切替ツールです。
 複数のアプリケーションインスタンス（A1, A2...）を並行稼働させながら、単一の固定 URI でアクセスする先を瞬時に切り替えることができます。
 
@@ -62,7 +64,7 @@ make up
 # EXTERNAL_NETWORK_NAME=my-app-network make up
 ```
 
-2. **アプリケーションの起動**
+1. **アプリケーションの起動**
    devproxy が使用しているネットワークに参加させて、Nginx と Apache を起動します。
 
 ```bash

@@ -19,7 +19,7 @@ up:
 	@if [ ! -f envoy/envoy.yaml ]; then \
 		touch envoy/envoy.yaml; \
 	fi
-	EXTERNAL_NETWORK_NAME=$${EXTERNAL_NETWORK_NAME:-shared_network} docker compose up -d --build
+	EXTERNAL_NETWORK_NAME=$${EXTERNAL_NETWORK_NAME:-shared_network} docker compose up -d
 
 down:
 	docker compose down
@@ -54,7 +54,7 @@ test-unit:
 	go test ./...
 
 test:
-	@docker compose -f tests/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+	@docker compose -f tests/docker-compose.test.yml up build --abort-on-container-exit --exit-code-from test-runner
 	@echo ""
 	@echo "=========================================="
 	@echo " ✅ SUCCESS: All integration tests passed!"
